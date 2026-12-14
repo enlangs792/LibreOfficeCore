@@ -445,6 +445,21 @@ public:
     void ExecuteBinaryOp(SCSIZE nMaxCol, SCSIZE nMaxRow, const ScMatrix& rInputMat1, const ScMatrix& rInputMat2,
             ScInterpreter* pInterpreter, const CalculateOpFunction& op);
 
+    /** Sums the element-wise product of the factors the way ScSumProduct() sums
+        a product matrix: in column-major order, every element that is not
+        exactly zero going through KahanSum::add(), but without the product
+        being built. The factors take the roles they have in a product of
+        matrices: one that is a single row, a single column or a single cell
+        stands at every position, so each factor must either be as large as the
+        product or be such a row, column or cell. Every element of every factor
+        must be a finite number, a boolean or empty, and at least one factor
+        must hold nothing but 0 and 1, as the result of a comparison does: only
+        then is a product element exactly the product of its factors' elements,
+        which is what allows adding up just the positions where those 0/1
+        factors are 1. Returns false when a condition is not met, and nothing
+        else; the caller then computes the product the usual way. */
+    static bool SumProductOfFactors(const std::vector<ScMatrixRef>& rFactors, double& rResult);
+
 #if DEBUG_MATRIX
     void Dump() const;
 #endif

@@ -4377,6 +4377,10 @@ StackVar ScInterpreter::Interpret()
     nFuncFmtIndex = nCurFmtIndex = nRetFmtIndex = 0;
     xResult = nullptr;
     pJumpMatrix = nullptr;
+    maSumProductFactors.clear();
+    mnSumProductMulsLeft = 0;
+    mbSumProductSummed = false;
+    mxSumProductStandIn.reset();
     mnSubTotalFlags = SubtotalFlags::NONE;
     ScTokenMatrixMap::const_iterator aTokenMatrixMapIter;
 

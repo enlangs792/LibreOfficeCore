@@ -1020,6 +1020,24 @@ public:
     void ScReduce();
     void ScScan();
     void ScSumProduct();
+    // Multiplications of a product that SUMPRODUCT() sums without the product
+    // being built. SumProductMul() takes the operands of a multiplication off
+    // the stack into maSumProductFactors as long as the compiled formula says
+    // the product ends in a SUMPRODUCT() that takes it as its only argument.
+    // Until then an empty matrix (mxSumProductStandIn) takes the product's
+    // place on the stack, so that the stack looks as it would otherwise. With
+    // the last multiplication SumProductSum() sums the product and leaves the
+    // result on the stack, marked by mbSumProductSummed for ScSumProduct(). A
+    // product that turns out not to be summable this way is put back on the
+    // stack and multiplied as usual.
+    bool SumProductMul();
+    bool SumProductSum();
+    void SumProductReplay();
+    std::vector<formula::FormulaConstTokenRef> maSumProductFactors;
+    size_t mnSumProductMulsLeft = 0;
+    bool mbSumProductReplaying = false;
+    bool mbSumProductSummed = false;
+    formula::FormulaConstTokenRef mxSumProductStandIn;
     void ScSumX2MY2();
     void ScSumX2DY2();
     void ScSumXMY2();

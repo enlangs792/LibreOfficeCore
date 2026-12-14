@@ -30,6 +30,7 @@
 #include <tools/duration.hxx>
 
 #include <interpre.hxx>
+#include <formula/FormulaCompiler.hxx>
 #include <global.hxx>
 #include <formulacell.hxx>
 #include <document.hxx>
@@ -1259,6 +1260,64 @@ static ScMatrixRef lcl_MatrixCalculation(
     return xResMat;
 }
 
+// Says whether the multiplication that is about to be executed is the first
+// one of a product that ends in a SUMPRODUCT() taking that product as its
+// only argument, i.e. whether the tokens after the current one are
+// (factor ocMul)* ocSumProduct. A factor is a run of tokens that leaves one
+// value on the stack; that is checked by counting: a push leaves one value,
+// any other operator takes its parameters and leaves one. A jump, a
+// parameter separator or anything that reaches below the factor ends the
+// check with false. rnRemainingMuls gets the number of multiplications that
+// follow the current one.
+static bool lcl_endsInSumProduct( FormulaToken* const * ppRPN, sal_uInt16 nLen, sal_uInt16 nPC,
+                                  size_t& rnRemainingMuls)
+{
+    size_t nMuls = 0;
+    sal_uInt16 i = nPC + 1;
+    for (;;)
+    {
+        if (i >= nLen)
+            return false;
+        const FormulaToken* pToken = ppRPN[i];
+        if (pToken->GetOpCode() == ocSumProduct && pToken->GetParamCount() == 1)
+        {
+            rnRemainingMuls = nMuls;
+            return true;
+        }
+
+        int nDepth = 0;
+        for (;;)
+        {
+            if (i >= nLen)
+                return false;
+            pToken = ppRPN[i];
+            const OpCode eOp = pToken->GetOpCode();
+            if (eOp == ocPush)
+            {
+                nDepth++;
+                i++;
+                continue;
+            }
+            if (nDepth == 1 && eOp == ocMul)
+                break;  // the multiplication that joins this factor to the product
+            const sal_uInt8 nParams = pToken->GetParamCount();
+            if (nParams == 0)
+            {
+                nDepth++;    // a function without parameters leaves one value as well
+                i++;
+                continue;
+            }
+            if (nParams > nDepth || FormulaCompiler::IsOpCodeJumpCommand(eOp) || eOp == ocSep
+                || eOp == ocExternal || eOp == ocMacro || eOp == ocTableOp)
+                return false;
+            nDepth = nDepth - nParams + 1;
+            i++;
+        }
+        i++;    // the multiplication just found
+        nMuls++;
+    }
+}
+
 ScMatrixRef ScInterpreter::MatConcat(const ScMatrixRef& pMat1, const ScMatrixRef& pMat2)
 {
     SCSIZE nC1, nC2, nExtentC;
@@ -2114,6 +2173,9 @@ void ScInterpreter::ScSub()
 
 void ScInterpreter::ScMul()
 {
+    if (SumProductMul())
+        return;
+
     ScMatrixRef pMat1 = nullptr;
     ScMatrixRef pMat2 = nullptr;
     double fVal1 = 0.0, fVal2 = 0.0;
@@ -2327,8 +2389,141 @@ void ScInterpreter::ScPow()
     }
 }
 
+bool ScInterpreter::SumProductMul()
+{
+    // While a collected product is multiplied back together, and for a formula
+    // in one of the special states, everything takes the usual way.
+    if (mbSumProductReplaying || bMatrixFormula || pJumpMatrix || aCode.HasStacked())
+        return false;
+
+    // Says whether the token nBelowTop entries below the top of the stack is
+    // one that holds a matrix.
+    auto aHoldsMatrix = [this]( sal_uInt16 nBelowTop) {
+        if (sp <= nBelowTop)
+            return false;
+        const FormulaToken* p = pStack[sp - 1 - nBelowTop];
+        return p && p->GetType() == svMatrix
+               && static_cast<ScMatrixToken*>(const_cast<FormulaToken*>(p))->GetMatrix();
+    };
+
+    if (maSumProductFactors.empty())
+    {
+        // A product is collected only while the formula is in no error state,
+        // only when both operands hold matrices, and only when the tokens say
+        // that the product ends in a SUMPRODUCT() taking it as its only
+        // argument.
+        if (nGlobalError != FormulaError::NONE || !aHoldsMatrix(0) || !aHoldsMatrix(1))
+            return false;
+        size_t nMulsLeft = 0;
+        if (!lcl_endsInSumProduct( pArr->GetCode(), pArr->GetCodeLen(),
+                                   static_cast<sal_uInt16>(aCode.GetPC()), nMulsLeft))
+            return false;
+
+        // The operands leave the stack the way ScMul() takes them; their tokens
+        // are kept for the case that they have to go back.
+        FormulaConstTokenRef xMat2 = pStack[sp - 1];
+        GetMatrix();
+        FormulaConstTokenRef xMat1 = pStack[sp - 1];
+        GetMatrix();
+        maSumProductFactors.push_back(xMat1);
+        maSumProductFactors.push_back(xMat2);
+        mnSumProductMulsLeft = nMulsLeft;
+        if (nMulsLeft == 0)
+            return SumProductSum();
+
+        // Until the product is complete, an empty matrix takes its place on the
+        // stack, so that the stack is what it would be otherwise.
+        mxSumProductStandIn = new ScMatrixToken( ScMatrixRef( new ScMatrix( 1, 1)));
+        PushTokenRef( mxSumProductStandIn);
+        return true;
+    }
+
+    // A later factor of the collected product. The last multiplication comes
+    // here with mnSumProductMulsLeft == 1.
+    if (mnSumProductMulsLeft > 0 && nGlobalError == FormulaError::NONE && aHoldsMatrix(0))
+    {
+        FormulaConstTokenRef xMat = pStack[sp - 1];
+        GetMatrix();
+        maSumProductFactors.push_back( xMat);
+        --mnSumProductMulsLeft;
+        if (mnSumProductMulsLeft == 0)
+            return SumProductSum();
+        return true;
+    }
+
+    // The product will not be summed without being built after all: put its
+    // factors back on the stack and multiply as usual, this multiplication
+    // included.
+    SumProductReplay();
+    return true;
+}
+
+bool ScInterpreter::SumProductSum()
+{
+    // Every factor of the product is in maSumProductFactors. Sums the product
+    // without building it, or puts the factors back on the stack for the usual
+    // multiplications. Always says the multiplication is done.
+    std::vector<ScMatrixRef> aMats;
+    for ( const FormulaConstTokenRef& xFactor : maSumProductFactors)
+        aMats.push_back( static_cast<ScMatrixToken*>(
+            const_cast<FormulaToken*>(xFactor.get()))->GetMatrix());
+    double fResult = 0.0;
+    if ( !ScMatrix::SumProductOfFactors( aMats, fResult))
+    {
+        SumProductReplay();
+        return true;
+    }
+
+    maSumProductFactors.clear();
+    mnSumProductMulsLeft = 0;
+    if (mxSumProductStandIn)
+    {
+        Pop();
+        mxSumProductStandIn.reset();
+    }
+    // ScSumProduct() finds the result where it expects to find its argument.
+    mbSumProductSummed = true;
+    PushDouble( fResult);
+    return true;
+}
+
+void ScInterpreter::SumProductReplay()
+{
+    // The factors go back on the stack, under the operand of the multiplication
+    // that is going on, and are multiplied as usual.
+    FormulaConstTokenRef xOperand;
+    if (mxSumProductStandIn)
+    {
+        if (sp && pStack[sp - 1] != mxSumProductStandIn.get())
+            xOperand = PopTokenImpl();
+        Pop();
+        mxSumProductStandIn.reset();
+    }
+    for ( const FormulaConstTokenRef& xFactor : maSumProductFactors)
+        PushTempTokenWithoutError( xFactor.get());
+    if (xOperand)
+        PushTempTokenWithoutError( xOperand.get());
+    const size_t nOperands = maSumProductFactors.size() + (xOperand ? 1 : 0);
+    maSumProductFactors.clear();
+    mnSumProductMulsLeft = 0;
+
+    mbSumProductReplaying = true;
+    for (size_t i = 1; i < nOperands; ++i)
+        ScMul();
+    mbSumProductReplaying = false;
+}
+
 void ScInterpreter::ScSumProduct()
 {
+    if (mbSumProductSummed)
+    {
+        // SumProductMul() summed the only parameter and left the result
+        // on the stack.
+        GetByte();
+        mbSumProductSummed = false;
+        return;
+    }
+
     short nParamCount = GetByte();
     if ( !MustHaveParamCountMin( nParamCount, 1) )
         return;
