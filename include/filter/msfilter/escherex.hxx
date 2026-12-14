@@ -20,6 +20,7 @@
 #pragma once
 
 #include <memory>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -511,16 +512,6 @@ struct EscherPropertyValueHelper
 };
 
 
-struct EscherPersistEntry
-{
-    sal_uInt32  mnID;
-    sal_uInt32  mnOffset;
-
-    EscherPersistEntry( sal_uInt32 nId, sal_uInt32 nOffset ) { mnID = nId; mnOffset = nOffset; };
-
-};
-
-
 class EscherBlibEntry
 {
     friend class EscherGraphicProvider;
@@ -865,7 +856,8 @@ class MSFILTER_DLLPUBLIC EscherPersistTable
 {
 
 public:
-    ::std::vector< std::unique_ptr<EscherPersistEntry> > maPersistTable;
+    /// Persisted offsets by ID. The IDs are patched in no particular order.
+    ::std::unordered_map< sal_uInt32, sal_uInt32 > maPersistTable;
 
     bool        PtIsID( sal_uInt32 nID );
     void        PtInsert( sal_uInt32 nID, sal_uInt32 nOfs );

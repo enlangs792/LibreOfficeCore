@@ -3801,52 +3801,37 @@ EscherPersistTable::~EscherPersistTable()
 
 bool EscherPersistTable::PtIsID( sal_uInt32 nID )
 {
-    return std::any_of(maPersistTable.begin(), maPersistTable.end(),
-        [&nID](const auto& rxEntry) { return rxEntry->mnID == nID; });
+    return maPersistTable.find( nID ) != maPersistTable.end();
 }
 
 void EscherPersistTable::PtInsert( sal_uInt32 nID, sal_uInt32 nOfs )
 {
-    maPersistTable.push_back( std::make_unique<EscherPersistEntry>( nID, nOfs ) );
+    // The vector appended a duplicate ID, and every lookup took the first entry
+    // with that ID, so the first offset wins here too.
+    maPersistTable.emplace( nID, nOfs );
 }
 
 void EscherPersistTable::PtDelete( sal_uInt32 nID )
 {
-    auto it = std::find_if(maPersistTable.begin(), maPersistTable.end(),
-        [&nID](const std::unique_ptr<EscherPersistEntry>& rxEntry) { return rxEntry->mnID == nID; });
-    if (it != maPersistTable.end())
-        maPersistTable.erase( it );
+    maPersistTable.erase( nID );
 }
 
 sal_uInt32 EscherPersistTable::PtGetOffsetByID( sal_uInt32 nID )
 {
-    for(auto const & pPtr : maPersistTable) {
-        if ( pPtr->mnID == nID ) {
-            return pPtr->mnOffset;
-        }
-    }
-    return 0;
+    auto it = maPersistTable.find( nID );
+    return it == maPersistTable.end() ? 0 : it->second;
 };
 
 void EscherPersistTable::PtReplace( sal_uInt32 nID, sal_uInt32 nOfs )
 {
-    for(auto const & pPtr : maPersistTable) {
-        if ( pPtr->mnID == nID ) {
-            pPtr->mnOffset = nOfs;
-            return;
-        }
-    }
+    auto it = maPersistTable.find( nID );
+    if ( it != maPersistTable.end() )
+        it->second = nOfs;
 }
 
 void EscherPersistTable::PtReplaceOrInsert( sal_uInt32 nID, sal_uInt32 nOfs )
 {
-    for(auto const & pPtr : maPersistTable) {
-        if ( pPtr->mnID == nID ) {
-            pPtr->mnOffset = nOfs;
-            return;
-        }
-    }
-    PtInsert( nID, nOfs );
+    maPersistTable[ nID ] = nOfs;
 }
 
 bool EscherPropertyValueHelper::GetPropertyValue(
@@ -4914,10 +4899,10 @@ void EscherEx::InsertAtCurrentPos( sal_uInt32 nBytes )
     sal_uInt64 nCurPos = mpOutStrm->Tell();
 
     // adjust persist table
-    for(auto const & pPtr : maPersistTable) {
-        sal_uInt32 nOfs = pPtr->mnOffset;
+    for(auto& rEntry : maPersistTable) {
+        sal_uInt32 nOfs = rEntry.second;
         if ( nOfs >= nCurPos ) {
-            pPtr->mnOffset += nBytes;
+            rEntry.second += nBytes;
         }
     }
 
