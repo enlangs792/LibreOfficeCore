@@ -706,6 +706,11 @@ private:
     void                CreateAndInsertEmptyLine(ParaPortion& rParaPortion);
     bool                FinishCreateLines(ParaPortion& rParaPortion);
     void                CreateTextPortions(ParaPortion& rParaPortion, sal_Int32& rStartPos);
+    /** Creates the text portions of a paragraph that has not been formatted.
+        This is what CreateLines() does before it breaks the paragraph into lines. */
+    void                EnsureTextPortions(sal_Int32 nPara);
+    /** Appends the lengths of the text portions of a paragraph to the passed list. */
+    void                CollectTextPortions(sal_Int32 nPara, std::vector<sal_Int32>& rList) const;
     void                RecalcTextPortion(ParaPortion& rParaPortion, sal_Int32 nStartPos, sal_Int32 nNewChars);
     sal_Int32           SplitTextPortion(ParaPortion& rParaPortion, sal_Int32 nPos,  EditLine* pCurLine = nullptr);
     void                SeekCursor( ContentNode* pNode, sal_Int32 nPos, SvxFont& rFont, OutputDevice* pOut = nullptr );

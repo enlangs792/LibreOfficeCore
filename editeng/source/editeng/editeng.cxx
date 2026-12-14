@@ -1100,17 +1100,13 @@ void EditEngine::GetPortions( sal_Int32 nPara, std::vector<sal_Int32>& rList )
     if (!getImpl().IsFormatted())
         getImpl().FormatFullDoc();
 
-    const ParaPortion* pParaPortion = getImpl().GetParaPortions().SafeGetObject(nPara);
-    if ( pParaPortion )
-    {
-        sal_Int32 nEnd = 0;
-        sal_Int32 nTextPortions = pParaPortion->GetTextPortions().Count();
-        for ( sal_Int32 n = 0; n < nTextPortions; n++ )
-        {
-            nEnd = nEnd + pParaPortion->GetTextPortions()[n].GetLen();
-            rList.push_back( nEnd );
-        }
-    }
+    getImpl().CollectTextPortions( nPara, rList );
+}
+
+void EditEngine::GetTextPortions( sal_Int32 nPara, std::vector<sal_Int32>& rList )
+{
+    getImpl().EnsureTextPortions( nPara );
+    getImpl().CollectTextPortions( nPara, rList );
 }
 
 void EditEngine::SetFlatMode( bool bFlat)

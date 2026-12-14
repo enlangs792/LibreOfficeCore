@@ -2638,6 +2638,46 @@ void ImpEditEngine::CreateTextPortions(ParaPortion& rParaPortion, sal_Int32& rSt
 #endif
 }
 
+void ImpEditEngine::EnsureTextPortions( sal_Int32 nPara )
+{
+    ParaPortion* pParaPortion = GetParaPortions().SafeGetObject( nPara );
+    if ( !pParaPortion )
+        return;
+    ContentNode* pNode = pParaPortion->GetNode();
+    if ( !pNode )
+        return;
+    if ( !pNode->Len() )
+    {
+        // A formatted empty paragraph has one text portion of length 0
+        // (CreateAndInsertEmptyLine()), and a caller that reads the portions
+        // to get at the character attributes of the paragraph expects it.
+        if ( !pParaPortion->GetTextPortions().Count() )
+            pParaPortion->GetTextPortions().Append( new TextPortion( 0 ) );
+        return;
+    }
+    if ( pParaPortion->IsInvalid() )
+    {
+        // The portions CreateLines() creates for the whole paragraph.
+        sal_Int32 nStart = 0;
+        CreateTextPortions( *pParaPortion, nStart );
+    }
+}
+
+void ImpEditEngine::CollectTextPortions( sal_Int32 nPara, std::vector<sal_Int32>& rList ) const
+{
+    const ParaPortion* pParaPortion = GetParaPortions().SafeGetObject(nPara);
+    if ( pParaPortion )
+    {
+        sal_Int32 nEnd = 0;
+        sal_Int32 nTextPortions = pParaPortion->GetTextPortions().Count();
+        for ( sal_Int32 n = 0; n < nTextPortions; n++ )
+        {
+            nEnd = nEnd + pParaPortion->GetTextPortions()[n].GetLen();
+            rList.push_back( nEnd );
+        }
+    }
+}
+
 void ImpEditEngine::RecalcTextPortion(ParaPortion& rParaPortion, sal_Int32 nStartPos, sal_Int32 nNewChars)
 {
     DBG_ASSERT(rParaPortion.GetTextPortions().Count(), "No Portions!");

@@ -372,6 +372,10 @@ public:
 
     void StripPortions(StripPortionsHelper& rStripPortionsHelper);
     void            GetPortions( sal_Int32 nPara, std::vector<sal_Int32>& rList );
+    /** returns the text portions of a paragraph, without formatting the document.
+        The portions are the ones a layout would create, but no line breaks and no
+        text metrics are calculated. */
+    void            GetTextPortions( sal_Int32 nPara, std::vector<sal_Int32>& rList );
 
     SAL_DLLPRIVATE tools::Long            GetFirstLineStartX( sal_Int32 nParagraph );
     Point           GetDocPosTopLeft( sal_Int32 nParagraph );

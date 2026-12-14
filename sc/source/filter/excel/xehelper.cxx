@@ -456,7 +456,7 @@ XclExpStringRef lclCreateFormattedString(
         OUString aParaText( rEE.GetText( nPara ) );
 
         std::vector<sal_Int32> aPosList;
-        rEE.GetPortions( nPara, aPosList );
+        rEE.GetTextPortions( nPara, aPosList );
 
         // process all portions in the paragraph
         for( const auto& rPos : aPosList )
@@ -592,7 +592,6 @@ XclExpStringRef XclExpStringHelper::CreateCellString(
 
     // formatted cell
     ScEditEngineDefaulter& rEE = rRoot.GetEditEngine();
-    bool bOldUpdateMode = rEE.SetUpdateLayout( true );
 
     // default items
     const SfxItemSet& rItemSet = pCellAttr ?
@@ -605,7 +604,6 @@ XclExpStringRef XclExpStringHelper::CreateCellString(
     // create the string
     rEE.SetTextCurrentDefaults(rEditText);
     xString = lclCreateFormattedString( rRoot, rEE, &rLinkHelper, nFlags, nMaxLen );
-    rEE.SetUpdateLayout( bOldUpdateMode );
 
     return xString;
 }
@@ -618,11 +616,9 @@ XclExpStringRef XclExpStringHelper::CreateString(
     if( const OutlinerParaObject* pParaObj = rTextObj.GetOutlinerParaObject() )
     {
         EditEngine& rEE = rRoot.GetDrawEditEngine();
-        bool bOldUpdateMode = rEE.SetUpdateLayout( true );
         // create the string
         rEE.SetText( pParaObj->GetTextObject() );
         xString = lclCreateFormattedString( rRoot, rEE, nullptr, nFlags, EXC_STR_MAXLEN );
-        rEE.SetUpdateLayout( bOldUpdateMode );
         // limit formats - TODO: BIFF dependent
         if( !xString->IsEmpty() )
         {
@@ -645,10 +641,8 @@ XclExpStringRef XclExpStringHelper::CreateString(
 {
     XclExpStringRef xString;
     EditEngine& rEE = rRoot.GetDrawEditEngine();
-    bool bOldUpdateMode = rEE.SetUpdateLayout( true );
     rEE.SetText( rEditObj );
     xString = lclCreateFormattedString( rRoot, rEE, nullptr, nFlags, EXC_STR_MAXLEN );
-    rEE.SetUpdateLayout( bOldUpdateMode );
     // limit formats - TODO: BIFF dependent
     if( !xString->IsEmpty() )
     {
