@@ -41,6 +41,7 @@
 
 #include <vector>
 #include <memory>
+#include <set>
 #include <string_view>
 
 using ::com::sun::star::uno::Any;
@@ -221,8 +222,13 @@ private:
     ScExternalRefCache::TableTypeRef mxCacheTable;
     ScMarkData          maUsedCells;    /// Contains addresses of all stored cells.
     ScRange             maBoundRange;   /// Bounding box of maUsedCells.
+    std::set< ScRange > maStoredRanges; /// Ranges already marked in maUsedCells.
     XclExpString        maTabName;      /// Sheet name of the external sheet.
     sal_uInt16          mnSBTab;        /// Referred sheet index in SUPBOOK record.
+
+    /** Marks the cells of the passed range as used, unless the identical
+        range was passed before. */
+    void                MarkRangeUsed( const ScRange& rRange );
 
     /** Build the internal representation of records to be saved as BIFF or OOXML. */
     bool                BuildCrnList( XclExpCrnList& rCrnRecs );
@@ -1283,26 +1289,39 @@ XclExpXct::XclExpXct( const XclExpRoot& rRoot, const OUString& rTabName,
 {
 }
 
-void XclExpXct::StoreCellRange( const ScRange& rRange )
+void XclExpXct::MarkRangeUsed( const ScRange& rRange )
 {
-    // #i70418# restrict size of external range to prevent memory overflow
-    if( (rRange.aEnd.Col() - rRange.aStart.Col()) * (rRange.aEnd.Row() - rRange.aStart.Row()) > 1024 )
+    /*  Formulas refer to the same external ranges over and over, and calling
+        SetMultiMarkArea() for a range whose cells are marked already leaves
+        the marks and the bounding range as they are. Only an identical
+        range is skipped, the same set of cells written in another way is
+        still registered, which keeps this to "an identical repeat changes
+        nothing". One entry per different range a formula refers to, not one
+        per reference, keeps the set small. */
+    if( !maStoredRanges.insert( rRange ).second )
         return;
 
     maUsedCells.SetMultiMarkArea( rRange );
     maBoundRange.ExtendTo( rRange );
 }
 
+void XclExpXct::StoreCellRange( const ScRange& rRange )
+{
+    // #i70418# restrict size of external range to prevent memory overflow
+    if( (rRange.aEnd.Col() - rRange.aStart.Col()) * (rRange.aEnd.Row() - rRange.aStart.Row()) > 1024 )
+        return;
+
+    MarkRangeUsed( rRange );
+}
+
 void XclExpXct::StoreCell_( const ScAddress& rCell )
 {
-    maUsedCells.SetMultiMarkArea( ScRange( rCell ) );
-    maBoundRange.ExtendTo( ScRange( rCell ) );
+    MarkRangeUsed( ScRange( rCell ) );
 }
 
 void XclExpXct::StoreCellRange_( const ScRange& rRange )
 {
-    maUsedCells.SetMultiMarkArea( rRange );
-    maBoundRange.ExtendTo( rRange );
+    MarkRangeUsed( rRange );
 }
 
 namespace {
