@@ -1599,6 +1599,11 @@ void WorksheetHelper::setCellFormulaValue(
     getFormulaBuffer().setCellFormulaValue(rAddress, rValueStr, nCellType);
 }
 
+void WorksheetHelper::setCellFormulaValue( const ScAddress& rAddress, double fValue )
+{
+    getFormulaBuffer().setCellFormulaValue(rAddress, fValue);
+}
+
 void WorksheetHelper::putRichString( const ScAddress& rAddress, RichString& rString, const oox::xls::Font* pFirstPortionFont, bool bSingleLine )
 {
     ScEditEngineDefaulter& rEE = getEditEngine();

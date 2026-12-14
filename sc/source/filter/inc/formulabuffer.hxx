@@ -116,6 +116,8 @@ public:
         ScAddress maAddress;
         OUString maValueStr;
         sal_Int32 mnCellType;
+        double mfValue = 0.0;      //< Cached numeric result, used if mbIsDouble is true
+        bool mbIsDouble = false;   //< true = mfValue is the cached result, maValueStr is unused
     };
 
     struct SheetItem
@@ -156,6 +158,9 @@ public:
 
     void setCellFormulaValue(
         const ScAddress& rAddress, const OUString& rValueStr, sal_Int32 nCellType );
+
+    /** Sets a cached numeric formula result without passing it through a string. */
+    void setCellFormulaValue( const ScAddress& rAddress, double fValue );
 
     void setCellArrayFormula(const ScRange& rRangeAddress,
                              const ScAddress& rTokenAddress,

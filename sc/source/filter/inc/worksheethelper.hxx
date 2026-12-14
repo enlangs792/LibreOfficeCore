@@ -304,6 +304,7 @@ public:
 
     void setCellFormulaValue(
         const ScAddress& rAddress, const OUString& rValueStr, sal_Int32 nCellType );
+    void setCellFormulaValue( const ScAddress& rAddress, double fValue );
 
 private:
     WorksheetGlobals&   mrSheetGlob;

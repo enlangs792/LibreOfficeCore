@@ -506,11 +506,16 @@ void applyCellFormulaValues(
         if (!pCell)
             continue;
 
+        if (pCell->GetMatrixFlag() != ScMatrixMode::NONE)
+            // The results of an array formula live in its matrix token, not in
+            // the cell result. Leave these cells to the upstream behaviour.
+            continue;
+
         switch (rValue.mnCellType)
         {
             case XML_n:
             {
-                const double fVal = rValueStr.toDouble();
+                const double fVal = rValue.mbIsDouble ? rValue.mfValue : rValueStr.toDouble();
                 if (!bHasCalculatedFormulaCells && fVal != 0.0)
                 {
                     rWorkbookHelper.setCalculatedFormulaCells();
@@ -745,6 +750,17 @@ void FormulaBuffer::setCellFormulaValue(
     aVal.maAddress = rAddress;
     aVal.maValueStr = rValueStr;
     aVal.mnCellType = nCellType;
+    maCellFormulaValues[rAddress.Tab()].push_back(aVal);
+}
+
+void FormulaBuffer::setCellFormulaValue( const ScAddress& rAddress, double fValue )
+{
+    assert( rAddress.Tab() >= 0 && o3tl::make_unsigned(rAddress.Tab()) < maCellFormulaValues.size() );
+    FormulaValue aVal;
+    aVal.maAddress = rAddress;
+    aVal.mnCellType = XML_n;
+    aVal.mfValue = fValue;
+    aVal.mbIsDouble = true;
     maCellFormulaValues[rAddress.Tab()].push_back(aVal);
 }
 

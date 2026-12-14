@@ -505,6 +505,19 @@ void SheetDataContext::importCellBlank( SequenceInputStream& rStrm, CellType eCe
         mrSheetData.setBlankCell( maCellData );
 }
 
+namespace
+{
+// A BIFF formula cell of a table operation carries a placeholder token only. Its
+// cached value is not an ordinary cell result and must not be set as such.
+bool lcl_isTableOperationFormula( const FormulaParser& rParser, const ApiTokenSequence& rTokens )
+{
+    ApiSpecialTokenInfo aTokenInfo;
+    return rTokens.hasElements()
+           && rParser.extractSpecialTokenInfo( aTokenInfo, rTokens ) && aTokenInfo.Second;
+}
+
+} // namespace
+
 void SheetDataContext::importCellDouble( SequenceInputStream& rStrm, CellType eCellType )
 {
     if( readCellHeader( rStrm, eCellType ) )
@@ -512,7 +525,16 @@ void SheetDataContext::importCellDouble( SequenceInputStream& rStrm, CellType eC
         maCellData.mnCellType = XML_n;
         double fValue = rStrm.readDouble();
         if( eCellType == CELLTYPE_FORMULA )
-            mrSheetData.setFormulaCell( maCellData, readCellFormula( rStrm ) );
+        {
+            ApiTokenSequence aTokens = readCellFormula( rStrm );
+            mrSheetData.setFormulaCell( maCellData, aTokens );
+            // The record carries the cached result. Keep it, so that a document
+            // that shall not be recalculated on load honours it, as the OOXML
+            // stream does. The value is passed as double, not as string, to not
+            // lose digits on the way.
+            if( !lcl_isTableOperationFormula( getFormulaParser(), aTokens ) )
+                setCellFormulaValue( maCellData.maCellAddr, fValue );
+        }
         else
             mrSheetData.setValueCell( maCellData, fValue );
     }
@@ -574,7 +596,12 @@ void SheetDataContext::importCellString( SequenceInputStream& rStrm, CellType eC
         xString->importString( rStrm, false, *this );
         xString->finalizeImport( *this );
         if( eCellType == CELLTYPE_FORMULA )
-            mrSheetData.setFormulaCell( maCellData, readCellFormula( rStrm ) );
+        {
+            ApiTokenSequence aTokens = readCellFormula( rStrm );
+            mrSheetData.setFormulaCell( maCellData, aTokens );
+            if( !lcl_isTableOperationFormula( getFormulaParser(), aTokens ) )
+                setCellFormulaValue( maCellData.maCellAddr, xString->getStringContent(), XML_str );
+        }
         else
             mrSheetData.setStringCell( maCellData, xString );
     }
