@@ -40,6 +40,7 @@
 #include <tuple>
 #include <utility>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -76,6 +77,187 @@ struct matrix_flag_traits
 typedef mdds::multi_type_matrix<matrix_traits> MatrixImplType;
 typedef mdds::multi_type_matrix<matrix_flag_traits> MatrixFlagImplType;
 
+namespace {
+
+// Says whether a run of numbers holds an error or an infinity. The bit
+// patterns of all elements are OR'ed first: an error or an infinity is the
+// only kind of number with every exponent bit set, so any other outcome rules
+// them all out in one pass.
+bool lcl_hasNonFinite( const double* p, size_t n)
+{
+    std::uint64_t nOr = 0;
+    for (size_t i = 0; i < n; ++i)
+    {
+        std::uint64_t nBits;
+        std::memcpy( &nBits, p + i, sizeof(nBits));
+        nOr |= nBits;
+    }
+    if (((nOr >> 52) & 0x7FF) != 0x7FF)
+        return false;
+    for (size_t i = 0; i < n; ++i)
+    {
+        if (!std::isfinite( p[i]))
+            return true;
+    }
+    return false;
+}
+
+// One pass over a matrix, to find out whether it holds an error or an infinity.
+// A boolean is 0 or 1, an empty cell is no number at all and a string is not a
+// number, so only a block of numbers can hold one.
+class MatrixNonFiniteFinder
+{
+public:
+    void operator() (const MatrixImplType::element_block_node_type& rNode)
+    {
+        if (mbFound || rNode.type != MatrixImplType::element_numeric)
+            return;
+        const double* pBeg = &*mdds::mtv::double_element_block::begin(*rNode.data);
+        mbFound = lcl_hasNonFinite( pBeg, rNode.size);
+    }
+
+    bool hasFound() const { return mbFound; }
+
+private:
+    bool mbFound = false;
+};
+
+}
+
+// The matrix, together with the answer to the question whether one of its
+// numbers is an error or an infinity. Answering it costs a pass over all
+// numbers, so the answer is kept until the matrix changes. mdds does not report
+// an element that is overwritten in place, so the compiler is made to help: the
+// matrix is inherited privately, only the ways of reading it are named again
+// below, and every way of changing it is one of the functions further down,
+// each of which drops the answer. A using declaration for a function that
+// changes the matrix, or a function that works on the matrix through
+// MatrixImplType, would open the door again; a way of changing the matrix
+// belongs in here.
+class MatrixImplWithFiniteCache final : private MatrixImplType
+{
+public:
+    // Reading the matrix.
+    using MatrixImplType::all_of;
+    using MatrixImplType::get;
+    using MatrixImplType::get_numeric;
+    using MatrixImplType::get_type;
+    using MatrixImplType::position;
+    using MatrixImplType::size;
+    using MatrixImplType::walk;
+
+    MatrixImplWithFiniteCache( size_type nRows, size_type nCols ) :
+        MatrixImplType( nRows, nCols) {}
+
+    MatrixImplWithFiniteCache( size_type nRows, size_type nCols, numeric_type fInitValue ) :
+        MatrixImplType( nRows, nCols, fInitValue) {}
+
+    template<typename T>
+    MatrixImplWithFiniteCache( size_type nRows, size_type nCols, const T& rBegin, const T& rEnd ) :
+        MatrixImplType( nRows, nCols, rBegin, rEnd) {}
+
+    MatrixImplWithFiniteCache( const MatrixImplWithFiniteCache& ) = delete;
+
+    MatrixImplWithFiniteCache& operator=( const MatrixImplWithFiniteCache& rOther )
+    {
+        MatrixImplType::operator=( rOther);
+        DropAnswer();
+        return *this;
+    }
+
+    MatrixImplWithFiniteCache& operator=( MatrixImplType&& rOther )
+    {
+        MatrixImplType::operator=( std::move( rOther));
+        DropAnswer();
+        return *this;
+    }
+
+    /** Says whether the numbers of the matrix are all finite, looking at them
+        the first time it is asked and remembering the answer afterwards. */
+    bool AreAllNumbersFinite() const
+    {
+        sal_uInt8 nAnswer = mnFinite.load( std::memory_order_relaxed);
+        if (nAnswer == nNotLookedAt)
+        {
+            nAnswer = ScanHasNonFinite() ? nHasNonFinite : nAllFinite;
+            mnFinite.store( nAnswer, std::memory_order_relaxed);
+            return nAnswer == nAllFinite;
+        }
+        // A build with assertions on looks at the numbers once more: a way of
+        // changing the matrix that does not drop the answer would otherwise go
+        // unnoticed until a wrong result comes out.
+        assert( nAnswer != nAllFinite || !ScanHasNonFinite());
+        return nAnswer == nAllFinite;
+    }
+
+    // Changing the matrix. Each of these drops the answer.
+    void clear() { DropAnswer(); MatrixImplType::clear(); }
+
+    void resize( size_type nRows, size_type nCols )
+    { DropAnswer(); MatrixImplType::resize( nRows, nCols); }
+
+    template<typename T>
+    void resize( size_type nRows, size_type nCols, const T& rValue )
+    { DropAnswer(); MatrixImplType::resize( nRows, nCols, rValue); }
+
+    void set( size_type nRow, size_type nCol, numeric_type fValue )
+    { DropAnswer(); MatrixImplType::set( nRow, nCol, fValue); }
+
+    position_type set( const position_type& rPos, numeric_type fValue )
+    { DropAnswer(); return MatrixImplType::set( rPos, fValue); }
+
+    template<typename T>
+    void set( size_type nRow, size_type nCol, const T& rValue )
+    { DropAnswer(); MatrixImplType::set( nRow, nCol, rValue); }
+
+    template<typename T>
+    position_type set( const position_type& rPos, const T& rValue )
+    { DropAnswer(); return MatrixImplType::set( rPos, rValue); }
+
+    template<typename T>
+    void set( size_type nRow, size_type nCol, const T& rBegin, const T& rEnd )
+    { DropAnswer(); MatrixImplType::set( nRow, nCol, rBegin, rEnd); }
+
+    template<typename T>
+    position_type set( const position_type& rPos, const T& rBegin, const T& rEnd )
+    { DropAnswer(); return MatrixImplType::set( rPos, rBegin, rEnd); }
+
+    void set_empty( size_type nRow, size_type nCol )
+    { DropAnswer(); MatrixImplType::set_empty( nRow, nCol); }
+
+    void set_empty( size_type nRow, size_type nCol, size_type nLength )
+    { DropAnswer(); MatrixImplType::set_empty( nRow, nCol, nLength); }
+
+    void copy( const MatrixImplWithFiniteCache& rSource )
+    { DropAnswer(); MatrixImplType::copy( rSource); }
+
+    MatrixImplWithFiniteCache& transpose()
+    { DropAnswer(); MatrixImplType::transpose(); return *this; }
+
+    void swap( MatrixImplType& rOther )
+    { DropAnswer(); MatrixImplType::swap( rOther); }
+
+private:
+    // The answer, kept in an atomic so that two readers may ask at the same
+    // time; both compute the same one.
+    static constexpr sal_uInt8 nNotLookedAt = 0;
+    static constexpr sal_uInt8 nAllFinite = 1;
+    static constexpr sal_uInt8 nHasNonFinite = 2;
+    mutable std::atomic<sal_uInt8> mnFinite{nNotLookedAt};
+
+    /** One pass over all numbers of the matrix; says whether one of them is an
+        error or an infinity. */
+    bool ScanHasNonFinite() const
+    {
+        MatrixNonFiniteFinder aFunc;
+        aFunc = walk( aFunc);
+        return aFunc.hasFound();
+    }
+
+    /** Forgets the answer; every way of changing the matrix calls this. */
+    void DropAnswer() { mnFinite.store( nNotLookedAt, std::memory_order_relaxed); }
+};
+
 // Defined in interpr5.cxx. The interpreter passes the plain multiplication in
  // as the function this returns; addition, subtraction and division come in as
  // functions with their own rounding and error handling.
@@ -84,7 +266,8 @@ double (*ScMatrixMultiplication())(const double& lhs, const double& rhs);
 namespace {
 
 /** Get the value of a numeric, boolean or integer element, or 0 otherwise. */
-double getNumeric(const MatrixImplType& rMat, const MatrixImplType::const_position_type& rPos)
+double getNumeric(const MatrixImplWithFiniteCache& rMat,
+        const MatrixImplType::const_position_type& rPos)
 {
     switch (rMat.get_type(rPos))
     {
@@ -246,7 +429,7 @@ public:
         }
     }
 
-    void swap( MatrixImplType& rMat )
+    void swap( MatrixImplWithFiniteCache& rMat )
     {
         MatrixImplType aNewMat(mnRow, mnCol, maNewMatValues.begin(), maNewMatValues.end());
         rMat.swap(aNewMat);
@@ -264,7 +447,7 @@ const TMatFlag SC_MATFLAG_EMPTYPATH   = 2;
 
 class ScMatrixImpl
 {
-    MatrixImplType maMat;
+    MatrixImplWithFiniteCache maMat;
     MatrixFlagImplType maMatFlag;
     ScInterpreter* pErrorInterpreter;
 
@@ -327,6 +510,9 @@ public:
     bool IsValueOrEmpty( SCSIZE nC, SCSIZE nR ) const;
     bool IsBoolean( SCSIZE nC, SCSIZE nR ) const;
     bool IsNumeric() const;
+    /** Says whether the numbers of the matrix are all finite, which the matrix
+        finds out once and remembers until it is changed. */
+    bool AreAllNumbersFinite() const;
 
     void MatCopy(ScMatrixImpl& mRes) const;
     void MatTrans(ScMatrixImpl& mRes) const;
@@ -419,29 +605,6 @@ struct SumProductFactor
     std::vector<size_t> maRunSizes;
 };
 
-// Says whether a run of numbers holds an error or an infinity. The bit
-// patterns of all elements are OR'ed first: an error or an infinity is the
-// only kind of number with every exponent bit set, so any other outcome rules
-// them all out in one pass.
-bool lcl_hasNonFinite( const double* p, size_t n)
-{
-    std::uint64_t nOr = 0;
-    for (size_t i = 0; i < n; ++i)
-    {
-        std::uint64_t nBits;
-        std::memcpy( &nBits, p + i, sizeof(nBits));
-        nOr |= nBits;
-    }
-    if (((nOr >> 52) & 0x7FF) != 0x7FF)
-        return false;
-    for (size_t i = 0; i < n; ++i)
-    {
-        if (!std::isfinite( p[i]))
-            return true;
-    }
-    return false;
-}
-
 // Classifies the elements of a factor and, when asked to, copies them. Says so
 // when it meets a string, an error or an infinity: those need the product to
 // be built.
@@ -492,8 +655,11 @@ public:
                     }
                 }
                 // Multiplied by 0, an error or an infinity is not a plain
-                // zero, so the product has to be built.
-                if (!mrFactor.mbMask && lcl_hasNonFinite( pBeg + i, node.size - i))
+                // zero, so the product has to be built. Whether this matrix
+                // holds such a number at all has been found out for the whole
+                // of it already, if that is known.
+                if (!mrFactor.mbMask && !mrFactor.mpMat->AreAllNumbersFinite()
+                    && lcl_hasNonFinite( pBeg + i, node.size - i))
                 {
                     mbOk = false;
                     return;
@@ -1130,6 +1296,11 @@ bool ScMatrixImpl::IsNumeric() const
     return maMat.all_of<sc::numeric_block, sc::boolean_block, sc::uint16_block>();
 }
 
+bool ScMatrixImpl::AreAllNumbersFinite() const
+{
+    return maMat.AreAllNumbersFinite();
+}
+
 void ScMatrixImpl::MatCopy(ScMatrixImpl& mRes) const
 {
     if (maMat.size().row > mRes.maMat.size().row || maMat.size().column > mRes.maMat.size().column)
@@ -1310,7 +1481,7 @@ struct XorEvaluator
 // Do not short circuit logical operations, in case there are error values
 // these need to be propagated even if the result was determined earlier.
 template <typename Evaluator>
-double EvalMatrix(const MatrixImplType& rMat)
+double EvalMatrix(const MatrixImplWithFiniteCache& rMat)
 {
     Evaluator aEval;
     size_t nRows = rMat.size().row, nCols = rMat.size().column;
@@ -2551,7 +2722,8 @@ bool lcl_isPlainMultiplication(const ScMatrix::CalculateOpFunction& rOp)
 // the generic loops: the same operation is applied to the same values, and
 // a position outside an operand yields the same #N/A.
 bool lcl_executeBinaryOpOnValues(
-    MatrixImplType& rOut, const MatrixImplType& rIn1, const MatrixImplType& rIn2,
+    MatrixImplWithFiniteCache& rOut, const MatrixImplWithFiniteCache& rIn1,
+    const MatrixImplWithFiniteCache& rIn2,
     SCSIZE nMaxCol, SCSIZE nMaxRow, const ScMatrix::CalculateOpFunction& Op)
 {
     const size_t nRows1 = rIn1.size().row, nCols1 = rIn1.size().column;
@@ -2685,7 +2857,8 @@ public:
 namespace {
 
 template<typename TOp, typename tRes>
-ScMatrix::IterateResult<tRes> GetValueWithCount(bool bTextAsZero, bool bIgnoreErrorValues, const MatrixImplType& maMat)
+ScMatrix::IterateResult<tRes> GetValueWithCount(bool bTextAsZero, bool bIgnoreErrorValues,
+        const MatrixImplWithFiniteCache& maMat)
 {
     WalkElementBlocks<TOp, tRes> aFunc(bTextAsZero, bIgnoreErrorValues);
     aFunc = maMat.walk(aFunc);
@@ -3051,12 +3224,12 @@ template<typename T>
 struct MatrixOpWrapper
 {
 private:
-    MatrixImplType& mrMat;
+    MatrixImplWithFiniteCache& mrMat;
     MatrixImplType::position_type pos;
     const T* mpOp;
 
 public:
-    MatrixOpWrapper(MatrixImplType& rMat, const T& aOp):
+    MatrixOpWrapper(MatrixImplWithFiniteCache& rMat, const T& aOp):
         mrMat(rMat),
         pos(rMat.position(0,0)),
         mpOp(&aOp)
