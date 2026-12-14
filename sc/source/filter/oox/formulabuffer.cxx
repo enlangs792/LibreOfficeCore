@@ -15,6 +15,7 @@
 
 #include <autonamecache.hxx>
 #include <tokenarray.hxx>
+#include <formula/errorcodes.hxx>
 #include <formula/token.hxx>
 #include <sharedformulagroups.hxx>
 #include <externalrefmgr.hxx>
@@ -188,6 +189,33 @@ private:
     sc::TokenStringContext maCxt;
 };
 
+namespace
+{
+// kv-fork: OOXML error literals of cached formula results, mapped to Calc error
+// codes. Only errors that are written back as the same literal are honoured;
+// #SPILL! for instance is exported as #VALUE! (see lcl_GetErrorString() in
+// xestream.cxx) and is therefore deliberately not mapped here.
+FormulaError lcl_GetCachedError(const OUString& rError)
+{
+    if (rError == u"#NULL!")
+        return FormulaError::NoCode;
+    if (rError == u"#DIV/0!")
+        return FormulaError::DivisionByZero;
+    if (rError == u"#VALUE!")
+        return FormulaError::NoValue;
+    if (rError == u"#REF!")
+        return FormulaError::NoRef;
+    if (rError == u"#NAME?")
+        return FormulaError::NoName;
+    if (rError == u"#NUM!")
+        return FormulaError::IllegalFPOperation;
+    if (rError == u"#N/A")
+        return FormulaError::NotAvailable;
+    return FormulaError::NONE;
+}
+
+} // namespace
+
 void applySharedFormulas(
     ScDocumentImport& rDoc,
     std::vector<FormulaBuffer::SharedFormulaEntry>& rSharedFormulas,
@@ -310,6 +338,21 @@ void applySharedFormulas(
                         pCell->ResetDirty();
                         pCell->SetChanged(false);
                         break;
+                    }
+                    [[fallthrough]];
+                case XML_e:
+                    if (bGeneratorKnownGood)
+                    {
+                        FormulaError nErr = lcl_GetCachedError(rDesc.maCellValue);
+                        if (nErr != FormulaError::NONE)
+                        {
+                            // Trust the cached error result of a known-good
+                            // generator instead of recalculating the cell.
+                            pCell->SetResultError(nErr);
+                            pCell->ResetDirty();
+                            pCell->SetChanged(false);
+                            break;
+                        }
                     }
                     [[fallthrough]];
                 default:
@@ -505,6 +548,20 @@ void applyCellFormulaValues(
                     pCell->SetResultToken(new formula::FormulaStringToken(std::move(aSS)));
                     pCell->ResetDirty();
                     pCell->SetChanged(false);
+                }
+            break;
+            case XML_e:
+                if (bGeneratorKnownGood)
+                {
+                    FormulaError nErr = lcl_GetCachedError(rValueStr);
+                    if (nErr != FormulaError::NONE)
+                    {
+                        // Trust the cached error result of a known-good
+                        // generator instead of recalculating the cell.
+                        pCell->SetResultError(nErr);
+                        pCell->ResetDirty();
+                        pCell->SetChanged(false);
+                    }
                 }
             break;
             default:
