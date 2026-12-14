@@ -1875,12 +1875,86 @@ double evaluate( double fVal, ScQueryOp eOp )
     return CreateDoubleError( FormulaError::UnknownState);
 }
 
+namespace {
+
+// evaluate() for a result that is known to be finite: the same switches, but
+// inlined into the loops that run it for every element of a block.
+inline double lcl_evaluateFinite( double fVal, ScQueryOp eOp)
+{
+    double fRes = 0.0;
+    switch (eOp)
+    {
+        case SC_EQUAL:          fRes = fVal == 0.0 ? 1.0 : 0.0; break;
+        case SC_LESS:           fRes = fVal < 0.0 ? 1.0 : 0.0; break;
+        case SC_GREATER:        fRes = fVal > 0.0 ? 1.0 : 0.0; break;
+        case SC_LESS_EQUAL:     fRes = fVal <= 0.0 ? 1.0 : 0.0; break;
+        case SC_GREATER_EQUAL:  fRes = fVal >= 0.0 ? 1.0 : 0.0; break;
+        case SC_NOT_EQUAL:      fRes = fVal != 0.0 ? 1.0 : 0.0; break;
+        default:
+            return evaluate( fVal, eOp);
+    }
+    return fRes;
+}
+
+// sc::CompareFunc() for two finite values.
+inline double lcl_compareFinite( double f1, double f2)
+{
+    if (rtl::math::approxEqual( f1, f2))
+        return 0.0;
+    return f1 - f2 < 0.0 ? -1.0 : 1.0;
+}
+
+// Appends fConstant for every finite value of a numeric block, and the value
+// itself for an error or an infinity, which is what evaluate() does with them.
+void lcl_appendCompareResult( const MatrixImplType::element_block_node_type& rNode, double fConstant,
+        std::vector<double>& rResValues)
+{
+    typedef MatrixImplType::numeric_block_type block_type;
+    block_type::const_iterator it = block_type::begin(*rNode.data);
+    block_type::const_iterator itEnd = block_type::end(*rNode.data);
+    const size_t nOffset = rResValues.size();
+    rResValues.resize( nOffset + rNode.size);
+    double* pRes = rResValues.data() + nOffset;
+    for (; it != itEnd; ++it, ++pRes)
+        *pRes = std::isfinite( *it) ? fConstant : *it;
+}
+
+// Appends what CompareMatrixToNumericFunc::compareLeftNumeric() gives for
+// every value of a numeric block.
+void lcl_compareNumericBlock( const MatrixImplType::element_block_node_type& rNode, double fRight,
+        ScQueryOp eOp, std::vector<double>& rResValues)
+{
+    typedef MatrixImplType::numeric_block_type block_type;
+    block_type::const_iterator it = block_type::begin(*rNode.data);
+    block_type::const_iterator itEnd = block_type::end(*rNode.data);
+    const size_t nOffset = rResValues.size();
+    rResValues.resize( nOffset + rNode.size);
+    double* pRes = rResValues.data() + nOffset;
+    for (; it != itEnd; ++it, ++pRes)
+    {
+        // An error or an infinity on the left is the result itself.
+        if (!std::isfinite( *it))
+            *pRes = *it;
+        else
+            *pRes = lcl_evaluateFinite( lcl_compareFinite( *it, fRight), eOp);
+    }
+}
+
+}
+
 class CompareMatrixFunc
 {
     sc::Compare& mrComp;
     size_t mnMatPos;
     sc::CompareOptions* mpOptions;
     std::vector<double> maResValues;    // double instead of bool to transport error values
+    // Set when the other cell holds a non-empty string, there are no query
+    // options, and the operator only asks whether two strings are the same.
+    // Then every element gives what CompareFunc() gives, without going
+    // through it: the same result for every number and every empty cell, and
+    // for a string whether it is the same string.
+    bool mbFastString = false;
+    double mfFastNumber = 0.0;
 
     void compare()
     {
@@ -1893,6 +1967,11 @@ public:
         mrComp(rComp), mnMatPos(nMatPos), mpOptions(pOptions)
     {
         maResValues.reserve(nResSize);
+        const sc::Compare::Cell& rOther = rComp.maCells[1 - nMatPos];
+        mbFastString = (!pOptions && !rOther.mbEmpty && !rOther.mbValue && !rOther.maStr.isEmpty()
+                        && (rComp.meOp == SC_EQUAL || rComp.meOp == SC_NOT_EQUAL));
+        // A number is less than a string, and so is an empty cell.
+        mfFastNumber = lcl_evaluateFinite( -1.0, rComp.meOp);
     }
 
     CompareMatrixFunc( const CompareMatrixFunc& ) = delete;
@@ -1902,7 +1981,9 @@ public:
         mrComp(r.mrComp),
         mnMatPos(r.mnMatPos),
         mpOptions(r.mpOptions),
-        maResValues(std::move(r.maResValues)) {}
+        maResValues(std::move(r.maResValues)),
+        mbFastString(r.mbFastString),
+        mfFastNumber(r.mfFastNumber) {}
 
     CompareMatrixFunc& operator=(CompareMatrixFunc&& r) noexcept
     {
@@ -1910,11 +1991,49 @@ public:
         mnMatPos = r.mnMatPos;
         mpOptions = r.mpOptions;
         maResValues = std::move(r.maResValues);
+        mbFastString = r.mbFastString;
+        mfFastNumber = r.mfFastNumber;
         return *this;
     }
 
     void operator() (const MatrixImplType::element_block_node_type& node)
     {
+        if (mbFastString)
+        {
+            switch (node.type)
+            {
+                case MatrixImplType::element_numeric:
+                    lcl_appendCompareResult( node, mfFastNumber, maResValues);
+                break;
+                case sc::element_type_boolean:
+                    maResValues.resize( maResValues.size() + node.size, mfFastNumber);
+                break;
+                case sc::element_type_string:
+                {
+                    typedef sc::string_block block_type;
+                    block_type::const_iterator it = block_type::begin(*node.data);
+                    block_type::const_iterator itEnd = block_type::end(*node.data);
+                    const svl::SharedString& rOther = mrComp.maCells[1 - mnMatPos].maStr;
+                    const bool bIgnoreCase = mrComp.mbIgnoreCase;
+                    const double fSame = lcl_evaluateFinite( 0.0, mrComp.meOp);
+                    const double fDifferent = lcl_evaluateFinite( 1.0, mrComp.meOp);
+                    for (; it != itEnd; ++it)
+                    {
+                        const bool bSame = bIgnoreCase ? it->getDataIgnoreCase() == rOther.getDataIgnoreCase()
+                                                       : it->getData() == rOther.getData();
+                        maResValues.push_back( bSame ? fSame : fDifferent);
+                    }
+                }
+                break;
+                case mdds::mtm::element_empty:
+                    maResValues.resize( maResValues.size() + node.size, mfFastNumber);
+                break;
+                default:
+                    ;
+            }
+            return;
+        }
+
         sc::Compare::Cell& rCell = mrComp.maCells[mnMatPos];
 
         switch (node.type)
@@ -1994,6 +2113,10 @@ class CompareMatrixToNumericFunc
     double mfRightValue;
     sc::CompareOptions* mpOptions;
     std::vector<double> maResValues;    // double instead of bool to transport error values
+    // Set when there are no query options and the value on the right is
+    // finite. Then a block of numbers, of booleans or of strings gives what
+    // the functions below give, without going through them for every element.
+    bool mbFast = false;
 
     void compare()
     {
@@ -2019,6 +2142,7 @@ public:
         mrComp(rComp), mfRightValue(fRightValue), mpOptions(pOptions)
     {
         maResValues.reserve(nResSize);
+        mbFast = (!pOptions && std::isfinite(fRightValue));
     }
 
     CompareMatrixToNumericFunc( const CompareMatrixToNumericFunc& ) = delete;
@@ -2028,7 +2152,8 @@ public:
         mrComp(r.mrComp),
         mfRightValue(r.mfRightValue),
         mpOptions(r.mpOptions),
-        maResValues(std::move(r.maResValues)) {}
+        maResValues(std::move(r.maResValues)),
+        mbFast(r.mbFast) {}
 
     CompareMatrixToNumericFunc& operator=(CompareMatrixToNumericFunc&& r) noexcept
     {
@@ -2036,11 +2161,47 @@ public:
         mfRightValue = r.mfRightValue;
         mpOptions = r.mpOptions;
         maResValues = std::move(r.maResValues);
+        mbFast = r.mbFast;
         return *this;
     }
 
     void operator() (const MatrixImplType::element_block_node_type& node)
     {
+        if (mbFast)
+        {
+            switch (node.type)
+            {
+                case MatrixImplType::element_numeric:
+                    lcl_compareNumericBlock( node, mfRightValue, mrComp.meOp, maResValues);
+                break;
+                case sc::element_type_boolean:
+                {
+                    typedef sc::boolean_block block_type;
+                    block_type::const_iterator it = block_type::begin(*node.data);
+                    block_type::const_iterator itEnd = block_type::end(*node.data);
+                    const size_t nOffset = maResValues.size();
+                    maResValues.resize( nOffset + node.size);
+                    double* pRes = maResValues.data() + nOffset;
+                    for (; it != itEnd; ++it, ++pRes)
+                        *pRes = lcl_evaluateFinite( lcl_compareFinite( *it ? 1.0 : 0.0, mfRightValue),
+                                                    mrComp.meOp);
+                }
+                break;
+                case sc::element_type_string:
+                    // A string is greater than any number, and without query
+                    // options that is all that counts.
+                    maResValues.resize( maResValues.size() + node.size,
+                                        lcl_evaluateFinite( 1.0, mrComp.meOp));
+                break;
+                case mdds::mtm::element_empty:
+                    compareLeftEmpty( node.size);
+                break;
+                default:
+                    ;
+            }
+            return;
+        }
+
         switch (node.type)
         {
             case MatrixImplType::element_numeric:
