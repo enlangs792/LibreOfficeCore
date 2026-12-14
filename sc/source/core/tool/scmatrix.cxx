@@ -41,6 +41,8 @@
 #include <utility>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 #include <limits>
 
@@ -410,11 +412,39 @@ struct SumProductFactor
     SCSIZE mnCols = 0;
     bool mbMask = true;            // holds nothing but 0 and 1
     std::vector<double> maValues;  // the elements of a single row, column or cell
+    // The elements of a row or column that is as long as the product, one
+    // entry per run of numbers and one per run of empty cells: the first
+    // number of the run, or nullptr for empty cells.
+    std::vector<const double*> maRuns;
+    std::vector<size_t> maRunSizes;
 };
 
+// Says whether a run of numbers holds an error or an infinity. The bit
+// patterns of all elements are OR'ed first: an error or an infinity is the
+// only kind of number with every exponent bit set, so any other outcome rules
+// them all out in one pass.
+bool lcl_hasNonFinite( const double* p, size_t n)
+{
+    std::uint64_t nOr = 0;
+    for (size_t i = 0; i < n; ++i)
+    {
+        std::uint64_t nBits;
+        std::memcpy( &nBits, p + i, sizeof(nBits));
+        nOr |= nBits;
+    }
+    if (((nOr >> 52) & 0x7FF) != 0x7FF)
+        return false;
+    for (size_t i = 0; i < n; ++i)
+    {
+        if (!std::isfinite( p[i]))
+            return true;
+    }
+    return false;
+}
+
 // Classifies the elements of a factor and, when asked to, copies them. Says so
-// when it meets a string, an error or an infinity: those need the product to be
-// built.
+// when it meets a string, an error or an infinity: those need the product to
+// be built.
 class SumProductFactorCollector
 {
 public:
@@ -441,41 +471,48 @@ public:
             case MatrixImplType::element_numeric:
             {
                 const double* pBeg = &*mdds::mtv::double_element_block::begin(*node.data);
-                const double* pEnd = pBeg + node.size;
-                for (const double* p = pBeg; p != pEnd; ++p)
+                size_t i = 0;
+                // As long as the factor may be a mask, its elements are 0 or 1.
+                if (mrFactor.mbMask)
                 {
-                    if (*p == 0.0 || *p == 1.0)
-                        continue;
-                    if (!std::isfinite(*p))
+                    for (; i < node.size; ++i)
                     {
-                        // Multiplied by 0, an error or an infinity is not a
-                        // plain zero, so the product has to be built.
-                        mbOk = false;
-                        return;
+                        const double fVal = pBeg[i];
+                        if (fVal == 0.0 || fVal == 1.0)
+                            continue;
+                        if (!std::isfinite(fVal))
+                        {
+                            // Multiplied by 0, an error or an infinity is not a
+                            // plain zero, so the product has to be built.
+                            mbOk = false;
+                            return;
+                        }
+                        mrFactor.mbMask = false;
+                        break;
                     }
-                    mrFactor.mbMask = false;
                 }
+                // Multiplied by 0, an error or an infinity is not a plain
+                // zero, so the product has to be built.
+                if (!mrFactor.mbMask && lcl_hasNonFinite( pBeg + i, node.size - i))
+                {
+                    mbOk = false;
+                    return;
+                }
+                mrFactor.maRuns.push_back(pBeg);
+                mrFactor.maRunSizes.push_back(node.size);
                 if (mbCopy)
-                    mrFactor.maValues.insert(mrFactor.maValues.end(), pBeg, pEnd);
+                    mrFactor.maValues.insert(mrFactor.maValues.end(), pBeg, pBeg + node.size);
             }
             break;
             case sc::element_type_boolean:
-            {
-                if (mbCopy)
-                {
-                    const size_t nOffset = mrFactor.maValues.size();
-                    mrFactor.maValues.resize(nOffset + node.size);
-                    double* pOut = mrFactor.maValues.data() + nOffset;
-                    for (auto it = mdds::mtv::boolean_element_block::begin(*node.data);
-                         it != mdds::mtv::boolean_element_block::end(*node.data); ++it, ++pOut)
-                        *pOut = *it ? 1.0 : 0.0;
-                }
-            }
+                mbOk = false;    // the elements would have to be converted first
             break;
             case mdds::mtm::element_empty:
+                mrFactor.maRuns.push_back(nullptr);
+                mrFactor.maRunSizes.push_back(node.size);
                 if (mbCopy)
                     mrFactor.maValues.insert(mrFactor.maValues.end(), node.size, 0.0);
-                break;
+            break;
             default:
                 mbOk = false;    // a string or another kind of element
         }
@@ -4397,8 +4434,9 @@ bool ScMatrixImpl::SumProductOfFactors( const std::vector<const ScMatrixImpl*>& 
     if ((nRows == 1 && nCols == 1) || !ScMatrix::IsSizeAllocatable(nCols, nRows))
         return false;
 
-    // A product that is a single row or a single column is walked as it is.
-    // Otherwise the 0/1 factors pick the rows and the columns to walk.
+    // A product that is a single row or a single column is walked once, all
+    // factors together. Otherwise the 0/1 factors pick the rows and the
+    // columns to walk.
     const bool bSeparable = nRows > 1 && nCols > 1;
     std::vector<size_t> aMasks, aValues;
     size_t nFullValues = 0;
@@ -4408,8 +4446,10 @@ bool ScMatrixImpl::SumProductOfFactors( const std::vector<const ScMatrixImpl*>& 
         if ((rFactor.mnRows != 1 && rFactor.mnRows != nRows) || (rFactor.mnCols != 1 && rFactor.mnCols != nCols))
             return false;    // positions outside this factor would be #N/A in the product
 
+        // Only a factor smaller than the product has to be copied: it stands
+        // at more than one position of the product.
         const bool bFull = rFactor.mnRows == nRows && rFactor.mnCols == nCols;
-        SumProductFactorCollector aFunc(rFactor, !bSeparable || !bFull);
+        SumProductFactorCollector aFunc(rFactor, !bFull);
         aFunc = rImpls[i]->maMat.walk(std::move(aFunc));
         if (!aFunc.isOk())
             return false;
@@ -4435,9 +4475,10 @@ bool ScMatrixImpl::SumProductOfFactors( const std::vector<const ScMatrixImpl*>& 
     if (aMasks.empty())
         return false;
 
-    std::vector<SCSIZE> aRows, aCols;
+    KahanSum fSum;
     if (bSeparable)
     {
+        std::vector<SCSIZE> aRows, aCols;
         for (size_t i : aMasks)
         {
             const SumProductFactor& rFactor = aFactors[i];
@@ -4481,11 +4522,7 @@ bool ScMatrixImpl::SumProductOfFactors( const std::vector<const ScMatrixImpl*>& 
         // many positions to read that costs more than building the product.
         if (nFullValues > 0 && aRows.size() * aCols.size() > 100000)
             return false;
-    }
 
-    KahanSum fSum;
-    if (bSeparable)
-    {
         for (SCSIZE nCol : aCols)
         {
             for (SCSIZE nRow : aRows)
@@ -4501,30 +4538,139 @@ bool ScMatrixImpl::SumProductOfFactors( const std::vector<const ScMatrixImpl*>& 
     else
     {
         // nRows == 1 or nCols == 1: every factor is the product's one row or
-        // column, or a single cell.
-        const bool bByRow = nCols == 1;
-        const SCSIZE nPositions = bByRow ? nRows : nCols;
-        for (SCSIZE nPos = 0; nPos < nPositions; ++nPos)
+        // column, or a single cell. The factors are walked together, each
+        // through its runs of numbers and of empty cells, so that every
+        // position is looked at exactly once and nothing is copied.
+        for (size_t i : aMasks)
         {
-            bool bSelected = true;
-            for (size_t i : aMasks)
+            const SumProductFactor& rFactor = aFactors[i];
+            if (rFactor.mnRows == 1 && rFactor.mnCols == 1 && rFactor.maValues[0] != 1.0)
             {
-                const SumProductFactor& rFactor = aFactors[i];
-                if (rFactor.maValues[rFactor.mnRows == 1 && rFactor.mnCols == 1 ? 0 : nPos] != 1.0)
+                rResult = 0.0;    // a single cell that is 0 zeroes the whole product
+                return true;
+            }
+        }
+
+        // Every factor, in the order of the product, and where it is in its runs.
+        struct Part
+        {
+            const SumProductFactor* mpFactor;
+            bool bMask;
+            bool bCell;
+            size_t nRun = 0;
+            size_t nOffset = 0;
+            const double* mpPos = nullptr;    // where the factor is in its run; for a single cell its one element
+        };
+        std::vector<Part> aParts;
+        std::vector<size_t> aMasksInOrder, aValuesInOrder;    // the factors as long as the product
+        size_t nCellValues = 0;
+        for (size_t i = 0; i < nFactors; ++i)
+        {
+            const SumProductFactor& rFactor = aFactors[i];
+            const bool bCell = rFactor.mnRows == 1 && rFactor.mnCols == 1;
+            aParts.push_back({&aFactors[i], rFactor.mbMask, bCell});
+            // A single cell that is a mask is 1 (that was checked above) and
+            // selects everything; one that is a value is multiplied in below.
+            if (!bCell)
+                (rFactor.mbMask ? aMasksInOrder : aValuesInOrder).push_back(i);
+            else if (!rFactor.mbMask)
+                ++nCellValues;
+        }
+
+        for (;;)
+        {
+            // How many positions it takes until a factor gets to its next run.
+            size_t nStretch = std::numeric_limits<size_t>::max();
+            bool bNoneSelected = false;
+            for (Part& rPart : aParts)
+            {
+                const SumProductFactor& rFactor = *rPart.mpFactor;
+                const double* pRun;
+                if (rPart.bCell)
+                    pRun = rFactor.maValues.data();    // a single cell counts at every position
+                else
                 {
-                    bSelected = false;
-                    break;
+                    pRun = rFactor.maRuns[rPart.nRun];
+                    nStretch = std::min(nStretch, rFactor.maRunSizes[rPart.nRun] - rPart.nOffset);
+                }
+                rPart.mpPos = pRun ? pRun + rPart.nOffset : nullptr;
+                // A mask of empty cells selects nothing in this stretch.
+                if (!rPart.mpPos && rPart.bMask)
+                    bNoneSelected = true;
+            }
+            if (nStretch == std::numeric_limits<size_t>::max())
+                break;
+
+            if (!bNoneSelected && aValuesInOrder.size() == 1 && nCellValues == 0)
+            {
+                // The usual product: some masks and one factor of values.
+                const double* pValue = aParts[aValuesInOrder[0]].mpPos;
+                if (pValue)    // a run of empty cells gives a plain 0 everywhere
+                    for (size_t i = 0; i < nStretch; ++i)
+                    {
+                        bool bSelected = true;
+                        for (size_t k : aMasksInOrder)
+                        {
+                            if (aParts[k].mpPos[i] != 1.0)
+                            {
+                                bSelected = false;
+                                break;
+                            }
+                        }
+                        if (bSelected)
+                        {
+                            const double fVal = pValue[i];
+                            if (fVal != 0.0)
+                                fSum.add(fVal);
+                        }
+                    }
+            }
+            else if (!bNoneSelected)
+            {
+                for (size_t i = 0; i < nStretch; ++i)
+                {
+                    bool bSelected = true;
+                    for (size_t k : aMasksInOrder)
+                    {
+                        if (aParts[k].mpPos[i] != 1.0)
+                        {
+                            bSelected = false;
+                            break;
+                        }
+                    }
+                    if (!bSelected)
+                        continue;
+                    // Multiplied in the order of the product, as ScMul() does.
+                    double fVal = 1.0;
+                    for (const Part& rPart : aParts)
+                    {
+                        if (rPart.bMask)
+                            continue;
+                        fVal *= rPart.bCell ? rPart.mpPos[0] : (rPart.mpPos ? rPart.mpPos[i] : 0.0);
+                    }
+                    if (fVal != 0.0)
+                        fSum.add(fVal);
                 }
             }
-            if (!bSelected)
-                continue;
-            const SCSIZE nRow = bByRow ? nPos : 0;
-            const SCSIZE nCol = bByRow ? 0 : nPos;
-            double fVal = 1.0;
-            for (size_t i : aValues)
-                fVal *= lcl_sumProductValue(aFactors[i], nRow, nCol);
-            if (fVal != 0.0)
-                fSum.add(fVal);
+
+            // Every factor steps over the stretch.
+            bool bDone = false;
+            for (Part& rPart : aParts)
+            {
+                const SumProductFactor& rFactor = *rPart.mpFactor;
+                if (rPart.bCell)
+                    continue;
+                rPart.nOffset += nStretch;
+                if (rPart.nOffset == rFactor.maRunSizes[rPart.nRun])
+                {
+                    rPart.nOffset = 0;
+                    ++rPart.nRun;
+                    if (rPart.nRun == rFactor.maRuns.size())
+                        bDone = true;
+                }
+            }
+            if (bDone)
+                break;
         }
     }
     rResult = fSum.get();
