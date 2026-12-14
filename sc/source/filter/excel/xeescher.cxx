@@ -59,6 +59,7 @@
 #include <xehelper.hxx>
 #include <xelink.hxx>
 #include <xename.hxx>
+#include <kvswitches.hxx>
 #include <xestyle.hxx>
 #include <xllink.hxx>
 #include <xltools.hxx>
@@ -2005,8 +2006,9 @@ XclExpNote::XclExpNote(const XclExpRoot& rRoot, const ScAddress& rScPos,
                     auto pComment = std::make_unique<XclObjComment>(
                         rRoot.GetObjectManager(), pCaption->GetLogicRect(), pEditObj, pCaption,
                         mbVisible, maScPos, maCommentFrom, maCommentTo);
-                    // The note text is converted once, the textbox record holds it already.
-                    if( pEditObj )
+                    // The note text is converted once, the textbox record holds it already;
+                    // the switch off converts it here and again below, as it did before.
+                    if( sc::kvSwitchOn( sc::KvSwitch::NoteSingleConvert) && pEditObj )
                         mpNoteContents = pComment->GetNoteText();
                     mnObjId = rRoot.GetObjectManager().AddObj( std::move(pComment) );
 

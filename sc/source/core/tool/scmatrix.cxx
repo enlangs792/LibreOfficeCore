@@ -27,6 +27,7 @@
 #include <matrixoperators.hxx>
 #include <math.hxx>
 #include <jumpmatrix.hxx>
+#include <kvswitches.hxx>
 
 #include <svl/numformat.hxx>
 #include <svl/zforlist.hxx>
@@ -657,8 +658,12 @@ public:
                 // Multiplied by 0, an error or an infinity is not a plain
                 // zero, so the product has to be built. Whether this matrix
                 // holds such a number at all has been found out for the whole
-                // of it already, if that is known.
-                if (!mrFactor.mbMask && !mrFactor.mpMat->AreAllNumbersFinite()
+                // of it already, if that is known; a switch asks for the sweep
+                // of this factor in any case, the way it was before the answer
+                // was kept.
+                if (!mrFactor.mbMask
+                    && (!sc::kvSwitchOn( sc::KvSwitch::FiniteCache)
+                        || !mrFactor.mpMat->AreAllNumbersFinite())
                     && lcl_hasNonFinite( pBeg + i, node.size - i))
                 {
                     mbOk = false;
@@ -2176,7 +2181,8 @@ public:
     {
         maResValues.reserve(nResSize);
         const sc::Compare::Cell& rOther = rComp.maCells[1 - nMatPos];
-        mbFastString = (!pOptions && !rOther.mbEmpty && !rOther.mbValue && !rOther.maStr.isEmpty()
+        mbFastString = (sc::kvSwitchOn( sc::KvSwitch::FastCompare)
+                        && !pOptions && !rOther.mbEmpty && !rOther.mbValue && !rOther.maStr.isEmpty()
                         && (rComp.meOp == SC_EQUAL || rComp.meOp == SC_NOT_EQUAL));
         // A number is less than a string, and so is an empty cell.
         mfFastNumber = lcl_evaluateFinite( -1.0, rComp.meOp);
@@ -2350,7 +2356,8 @@ public:
         mrComp(rComp), mfRightValue(fRightValue), mpOptions(pOptions)
     {
         maResValues.reserve(nResSize);
-        mbFast = (!pOptions && std::isfinite(fRightValue));
+        mbFast = (sc::kvSwitchOn( sc::KvSwitch::FastCompare)
+                  && !pOptions && std::isfinite(fRightValue));
     }
 
     CompareMatrixToNumericFunc( const CompareMatrixToNumericFunc& ) = delete;

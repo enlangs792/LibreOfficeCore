@@ -61,6 +61,7 @@
 #include <xecontent.hxx>
 #include <xelink.hxx>
 #include <xehelper.hxx>
+#include <kvswitches.hxx>
 
 using ::com::sun::star::uno::Reference;
 using ::com::sun::star::i18n::XBreakIterator;
@@ -427,12 +428,17 @@ XclExpStringRef lclCreateFormattedString(
         Modifiers for string export.
     @param nMaxLen
         The maximum number of characters to store in this string.
+    @param bUpdateLayout
+        Lays the document out before the text portions of a paragraph are read.
+        The portions do not depend on the layout, only the order in which they
+        are read and the line breaks do, so this is off unless a switch asks
+        for it.
     @return
         The new string object.
  */
 XclExpStringRef lclCreateFormattedString(
         const XclExpRoot& rRoot, EditEngine& rEE, XclExpHyperlinkHelper* pLinkHelper,
-        XclStrFlags nFlags, sal_uInt16 nMaxLen )
+        XclStrFlags nFlags, sal_uInt16 nMaxLen, bool bUpdateLayout )
 {
     /*  Create an empty Excel string object with correctly initialized BIFF mode,
         because this function only uses Append() functions that require this. */
@@ -456,7 +462,10 @@ XclExpStringRef lclCreateFormattedString(
         OUString aParaText( rEE.GetText( nPara ) );
 
         std::vector<sal_Int32> aPosList;
-        rEE.GetTextPortions( nPara, aPosList );
+        if (bUpdateLayout)
+            rEE.GetPortions( nPara, aPosList );     // formats the paragraph first
+        else
+            rEE.GetTextPortions( nPara, aPosList );
 
         // process all portions in the paragraph
         for( const auto& rPos : aPosList )
@@ -593,6 +602,12 @@ XclExpStringRef XclExpStringHelper::CreateCellString(
     // formatted cell
     ScEditEngineDefaulter& rEE = rRoot.GetEditEngine();
 
+    // The switch asks for the layout step back when it is off.
+    const bool bUpdateLayout = !sc::kvSwitchOn( sc::KvSwitch::ExportNoLayout);
+    bool bOldUpdateMode = false;
+    if (bUpdateLayout)
+        bOldUpdateMode = rEE.SetUpdateLayout( true );
+
     // default items
     const SfxItemSet& rItemSet = pCellAttr ?
         pCellAttr->GetItemSet() :
@@ -603,7 +618,9 @@ XclExpStringRef XclExpStringHelper::CreateCellString(
 
     // create the string
     rEE.SetTextCurrentDefaults(rEditText);
-    xString = lclCreateFormattedString( rRoot, rEE, &rLinkHelper, nFlags, nMaxLen );
+    xString = lclCreateFormattedString( rRoot, rEE, &rLinkHelper, nFlags, nMaxLen, bUpdateLayout );
+    if (bUpdateLayout)
+        rEE.SetUpdateLayout( bOldUpdateMode );
 
     return xString;
 }
@@ -616,9 +633,16 @@ XclExpStringRef XclExpStringHelper::CreateString(
     if( const OutlinerParaObject* pParaObj = rTextObj.GetOutlinerParaObject() )
     {
         EditEngine& rEE = rRoot.GetDrawEditEngine();
+        // The switch asks for the layout step back when it is off.
+        const bool bUpdateLayout = !sc::kvSwitchOn( sc::KvSwitch::ExportNoLayout);
+        bool bOldUpdateMode = false;
+        if (bUpdateLayout)
+            bOldUpdateMode = rEE.SetUpdateLayout( true );
         // create the string
         rEE.SetText( pParaObj->GetTextObject() );
-        xString = lclCreateFormattedString( rRoot, rEE, nullptr, nFlags, EXC_STR_MAXLEN );
+        xString = lclCreateFormattedString( rRoot, rEE, nullptr, nFlags, EXC_STR_MAXLEN, bUpdateLayout );
+        if (bUpdateLayout)
+            rEE.SetUpdateLayout( bOldUpdateMode );
         // limit formats - TODO: BIFF dependent
         if( !xString->IsEmpty() )
         {
@@ -641,8 +665,15 @@ XclExpStringRef XclExpStringHelper::CreateString(
 {
     XclExpStringRef xString;
     EditEngine& rEE = rRoot.GetDrawEditEngine();
+    // The switch asks for the layout step back when it is off.
+    const bool bUpdateLayout = !sc::kvSwitchOn( sc::KvSwitch::ExportNoLayout);
+    bool bOldUpdateMode = false;
+    if (bUpdateLayout)
+        bOldUpdateMode = rEE.SetUpdateLayout( true );
     rEE.SetText( rEditObj );
-    xString = lclCreateFormattedString( rRoot, rEE, nullptr, nFlags, EXC_STR_MAXLEN );
+    xString = lclCreateFormattedString( rRoot, rEE, nullptr, nFlags, EXC_STR_MAXLEN, bUpdateLayout );
+    if (bUpdateLayout)
+        rEE.SetUpdateLayout( bOldUpdateMode );
     // limit formats - TODO: BIFF dependent
     if( !xString->IsEmpty() )
     {

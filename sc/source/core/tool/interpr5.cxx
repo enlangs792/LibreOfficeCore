@@ -40,6 +40,7 @@
 #include <scresid.hxx>
 #include <cellkeytranslator.hxx>
 #include <formulagroup.hxx>
+#include <kvswitches.hxx>
 #include <vcl/svapp.hxx> //Application::
 
 #include <vector>
@@ -2173,7 +2174,9 @@ void ScInterpreter::ScSub()
 
 void ScInterpreter::ScMul()
 {
-    if (SumProductMul())
+    // The product that a SUMPRODUCT() sums without being built; off (the old
+    // way) the product is built and multiplied as usual.
+    if (sc::kvSwitchOn( sc::KvSwitch::FusedSumProduct) && SumProductMul())
         return;
 
     ScMatrixRef pMat1 = nullptr;
