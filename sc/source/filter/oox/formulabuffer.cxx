@@ -320,11 +320,11 @@ void applySharedFormulas(
                             bHasCalculatedFormulaCells = true;
                         }
                         pCell->SetResultDouble(fVal);
-                        /* TODO: is it on purpose that we never reset dirty here
-                         * and thus recalculate anyway if cell was dirty? Or is it
-                         * never dirty and therefore set dirty below otherwise? This
-                         * is different from the non-shared case in
-                         * applyCellFormulaValues(). */
+                        // Same as the non-shared case in applyCellFormulaValues():
+                        // a formula cell starts out dirty, so without resetting
+                        // the flag the cached value is recalculated anyway.
+                        pCell->ResetDirty();
+                        pCell->SetChanged(false);
                     }
                 break;
                 case XML_str:
