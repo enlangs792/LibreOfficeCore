@@ -2002,9 +2002,13 @@ XclExpNote::XclExpNote(const XclExpRoot& rRoot, const ScAddress& rScPos,
                     lcl_GetFromTo( rRoot, pCaption->GetLogicRect(), maScPos.Tab(), maCommentFrom, maCommentTo );
                     const OutlinerParaObject* pOPO = pCaption->GetOutlinerParaObject();
                     const EditTextObject* pEditObj = pOPO ? &pOPO->GetTextObject() : nullptr;
-                    mnObjId = rRoot.GetObjectManager().AddObj(std::make_unique<XclObjComment>(
+                    auto pComment = std::make_unique<XclObjComment>(
                         rRoot.GetObjectManager(), pCaption->GetLogicRect(), pEditObj, pCaption,
-                        mbVisible, maScPos, maCommentFrom, maCommentTo));
+                        mbVisible, maScPos, maCommentFrom, maCommentTo);
+                    // The note text is converted once, the textbox record holds it already.
+                    if( pEditObj )
+                        mpNoteContents = pComment->GetNoteText();
+                    mnObjId = rRoot.GetObjectManager().AddObj( std::move(pComment) );
 
                     SfxItemSet aItemSet = pCaption->GetMergedItemSet();
                     meTVA       = pCaption->GetTextVerticalAdjust();
@@ -2036,8 +2040,12 @@ XclExpNote::XclExpNote(const XclExpRoot& rRoot, const ScAddress& rScPos,
                 else
                     maAuthor = XclExpString( pScNote->GetAuthor(), XclStrFlags::NONE, 54 );
 
-                if (const EditTextObject *pEditObj = pScNote->GetEditTextObject())
-                    mpNoteContents = XclExpStringHelper::CreateString( rRoot, *pEditObj );
+                // Notes without a comment object (no drawing page) have to convert their text here.
+                if (!mpNoteContents)
+                {
+                    if (const EditTextObject *pEditObj = pScNote->GetEditTextObject())
+                        mpNoteContents = XclExpStringHelper::CreateString( rRoot, *pEditObj );
+                }
 
                 if (const ScThreadedCommentData* pThreadedData = pScNote->GetThreadedCommentData())
                 {

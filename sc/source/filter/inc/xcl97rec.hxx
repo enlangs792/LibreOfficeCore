@@ -190,6 +190,10 @@ public:
     void                        ProcessEscherObj( const XclExpRoot& rRoot,
                                     const tools::Rectangle& rRect, SdrObject* pCaption, bool bVisible );
 
+    /** Returns the formatted text the textbox record was created with, so that
+        a caller that needs the text of the note does not convert it again. */
+    XclExpStringRef             GetNoteText() const;
+
     virtual void                Save( XclExpStream& rStrm ) override;
     virtual void                SaveXml( XclExpXmlStream& rStrm ) override;
 };
@@ -220,6 +224,9 @@ public:
 
     void                 SetHorAlign( sal_uInt8 nHorAlign ) { mnHorAlign = nHorAlign; }
     void                 SetVerAlign( sal_uInt8 nVerAlign ) { mnVerAlign = nVerAlign; }
+
+    /** Returns the formatted text of the object. */
+    XclExpStringRef      GetText() const { return mpString; }
 
     virtual void                Save( XclExpStream& rStrm ) override;
 

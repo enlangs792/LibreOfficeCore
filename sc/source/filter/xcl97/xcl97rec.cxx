@@ -673,6 +673,11 @@ XclObjComment::~XclObjComment()
     setSuppressGetBitmapFromXclObjComment(mpCaption, false);
 }
 
+XclExpStringRef XclObjComment::GetNoteText() const
+{
+    return pTxo ? pTxo->GetText() : XclExpStringRef();
+}
+
 void XclObjComment::Save( XclExpStream& rStrm )
 {
     // content of this record
