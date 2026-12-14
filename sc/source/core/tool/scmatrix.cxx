@@ -39,6 +39,7 @@
 #include <mutex>
 #include <tuple>
 #include <utility>
+#include <cmath>
 #include <vector>
 #include <limits>
 
@@ -71,6 +72,11 @@ struct matrix_flag_traits
 
 typedef mdds::multi_type_matrix<matrix_traits> MatrixImplType;
 typedef mdds::multi_type_matrix<matrix_flag_traits> MatrixFlagImplType;
+
+// Defined in interpr5.cxx. The interpreter passes the plain multiplication in
+ // as the function this returns; addition, subtraction and division come in as
+ // functions with their own rounding and error handling.
+double (*ScMatrixMultiplication())(const double& lhs, const double& rhs);
 
 namespace {
 
@@ -2083,6 +2089,219 @@ struct ArrayMul
     }
 };
 
+namespace
+{
+
+// Collects the elements of a matrix into a flat array, in storage order (column
+// by column). Only numeric, boolean and empty elements are accepted; anything
+// else (strings, error values, other element types) makes the collector give up.
+class ToFlatValues
+{
+    std::vector<double> maArray;
+    bool mbOk;
+
+public:
+    explicit ToFlatValues(size_t nCount) : mbOk(true)
+    {
+        maArray.reserve(nCount);
+    }
+
+    ToFlatValues(const ToFlatValues&) = delete;
+    ToFlatValues& operator=(const ToFlatValues&) = delete;
+    ToFlatValues(ToFlatValues&&) = default;
+    ToFlatValues& operator=(ToFlatValues&&) = default;
+
+    void operator() (const MatrixImplType::element_block_node_type& node)
+    {
+        using namespace mdds::mtv;
+
+        if (!mbOk)
+            return;
+
+        switch (node.type)
+        {
+            case MatrixImplType::element_numeric:
+            {
+                // Error values are stored as NaN carrying a code. They need the
+                // handling of the generic loop, so one of them is enough to
+                // leave the whole matrix to it.
+                const double* pBeg = &*double_element_block::begin(*node.data);
+                const double* pEnd = pBeg + node.size;
+                for (const double* p = pBeg; p != pEnd; ++p)
+                {
+                    if (std::isnan(*p))
+                    {
+                        mbOk = false;
+                        return;
+                    }
+                }
+                maArray.insert(maArray.end(), pBeg, pEnd);
+            }
+            break;
+            case sc::element_type_boolean:
+            {
+                // The capacity reserved for the whole matrix is enough, so
+                // resizing does not move anything that was collected before.
+                const size_t nOffset = maArray.size();
+                maArray.resize(nOffset + node.size);
+                double* pOut = maArray.data() + nOffset;
+                boolean_element_block::const_iterator it = boolean_element_block::begin(*node.data);
+                boolean_element_block::const_iterator itEnd = boolean_element_block::end(*node.data);
+                for (; it != itEnd; ++it, ++pOut)
+                    *pOut = *it ? 1.0 : 0.0;
+            }
+            break;
+            case mdds::mtm::element_empty:
+                maArray.insert(maArray.end(), node.size, 0.0);
+            break;
+            default:
+                mbOk = false;
+        }
+    }
+
+    bool isOk() const { return mbOk; }
+
+    void swap(std::vector<double>& rOther)
+    {
+        maArray.swap(rOther);
+    }
+};
+
+// Maps an output position to the position of an operand that is used there,
+// with the rules of ValidColRowOrReplicated(): a 1x1 operand is used for every
+// position, a single column or a single row is replicated, and any other
+// position outside the operand has no value.
+inline bool lcl_mapOperandPosition(
+    SCSIZE nCol, SCSIZE nRow, SCSIZE nCols, SCSIZE nRows, size_t& rnIndex)
+{
+    if (nCol < nCols && nRow < nRows)
+    {
+        rnIndex = size_t(nCol) * nRows + nRow;
+        return true;
+    }
+    if (nCols == 1 && nRows == 1)
+    {
+        rnIndex = 0;
+        return true;
+    }
+    if (nCols == 1)
+    {
+        rnIndex = nRow;
+        return nRow < nRows;
+    }
+    if (nRows == 1)
+    {
+        rnIndex = nCol;
+        return nCol < nCols;
+    }
+    return false;
+}
+
+// Applies func() to every pair of equally sized arrays.
+template<typename Func>
+void lcl_applyToArrays(double* pOut, const double* pIn1, const double* pIn2, size_t nSize, Func func)
+{
+    for (size_t i = 0; i < nSize; ++i)
+        pOut[i] = func(pIn1[i], pIn2[i]);
+}
+
+// Applies func() to two arrays whose extents differ from each other or from
+// the output, taking the operand positions from lcl_mapOperandPosition().
+template<typename Func>
+void lcl_applyToArraysOfDifferentExtents(double* pOut, const double* pIn1, const double* pIn2,
+    SCSIZE nMaxCol, SCSIZE nMaxRow, SCSIZE nCols1, SCSIZE nRows1, SCSIZE nCols2, SCSIZE nRows2, Func func)
+{
+    // The generic loop fills a position that lies outside one of the
+    // operands with #N/A, so that the longer side still has a result.
+    const double fOutOfRange = CreateDoubleError( FormulaError::NotAvailable);
+    for (SCSIZE nCol = 0; nCol < nMaxCol; ++nCol)
+    {
+        double* pOutCol = pOut + size_t(nCol) * nMaxRow;
+        for (SCSIZE nRow = 0; nRow < nMaxRow; ++nRow)
+        {
+            size_t nIndex1, nIndex2;
+            pOutCol[nRow] =
+                    lcl_mapOperandPosition(nCol, nRow, nCols1, nRows1, nIndex1)
+                    && lcl_mapOperandPosition(nCol, nRow, nCols2, nRows2, nIndex2)
+                ? func(pIn1[nIndex1], pIn2[nIndex2])
+                : fOutOfRange;
+        }
+    }
+}
+
+// The interpreter passes the multiplication in as the plain function that
+// ScMatrixMultiplication() returns. Addition, subtraction and division come in
+// as functions with their own rounding and error handling, so only the
+// multiplication may be computed directly instead of through the std::function.
+bool lcl_isPlainMultiplication(const ScMatrix::CalculateOpFunction& rOp)
+{
+    using MultiplicationFunction = double (*)(const double&, const double&);
+    const MultiplicationFunction* pFunction = rOp.target<MultiplicationFunction>();
+    return pFunction && *pFunction == ScMatrixMultiplication();
+}
+
+// Applies a binary operation on flat copies of two operands that hold nothing
+// but numeric, boolean and empty elements. For any other content it returns
+// false without touching the output matrix, so that the generic element loops
+// run instead. For the accepted content the result is bit for bit the one of
+// the generic loops: the same operation is applied to the same values, and
+// a position outside an operand yields the same #N/A.
+bool lcl_executeBinaryOpOnValues(
+    MatrixImplType& rOut, const MatrixImplType& rIn1, const MatrixImplType& rIn2,
+    SCSIZE nMaxCol, SCSIZE nMaxRow, const ScMatrix::CalculateOpFunction& Op)
+{
+    const size_t nRows1 = rIn1.size().row, nCols1 = rIn1.size().column;
+    const size_t nRows2 = rIn2.size().row, nCols2 = rIn2.size().column;
+    std::vector<double> aIn1, aIn2;
+    {
+        ToFlatValues aFunc1(nRows1 * nCols1);
+        aFunc1 = rIn1.walk(std::move(aFunc1));
+        if (!aFunc1.isOk())
+            return false;
+        aFunc1.swap(aIn1);
+
+        ToFlatValues aFunc2(nRows2 * nCols2);
+        aFunc2 = rIn2.walk(std::move(aFunc2));
+        if (!aFunc2.isOk())
+            return false;
+        aFunc2.swap(aIn2);
+    }
+    if (aIn1.size() != nRows1 * nCols1 || aIn2.size() != nRows2 * nCols2)
+        return false;
+
+    const size_t nSize = size_t(nMaxRow) * nMaxCol;
+    if (nSize == 0)
+        return false;
+
+    std::vector<double> aOut(nSize);
+    const bool bSameExtent = nRows1 == nMaxRow && nCols1 == nMaxCol
+                             && nRows2 == nMaxRow && nCols2 == nMaxCol;
+    if (lcl_isPlainMultiplication(Op))
+    {
+        const auto aMultiply = [](const double& lhs, const double& rhs) { return lhs * rhs; };
+        if (bSameExtent)
+            lcl_applyToArrays(aOut.data(), aIn1.data(), aIn2.data(), nSize, aMultiply);
+        else
+            lcl_applyToArraysOfDifferentExtents(aOut.data(), aIn1.data(), aIn2.data(), nMaxCol, nMaxRow,
+                                                nCols1, nRows1, nCols2, nRows2, aMultiply);
+    }
+    else
+    {
+        const auto aGeneric = [&Op](const double& lhs, const double& rhs) { return Op(lhs, rhs); };
+        if (bSameExtent)
+            lcl_applyToArrays(aOut.data(), aIn1.data(), aIn2.data(), nSize, aGeneric);
+        else
+            lcl_applyToArraysOfDifferentExtents(aOut.data(), aIn1.data(), aIn2.data(), nMaxCol, nMaxRow,
+                                                nCols1, nRows1, nCols2, nRows2, aGeneric);
+    }
+
+    // Every element of the output has been computed, so the matrix is built
+    // from the result array in one go instead of column by column.
+    rOut = MatrixImplType(nMaxRow, nMaxCol, aOut.begin(), aOut.end());
+    return true;
+}
+}
+
 template<typename Op>
 class MergeDoubleArrayFunc
 {
@@ -3097,6 +3316,9 @@ void ScMatrix::IterateNumericPairs(const ScMatrix& rOther,
 void ScMatrixImpl::ExecuteBinaryOp(SCSIZE nMaxCol, SCSIZE nMaxRow, const ScMatrix& rInputMat1, const ScMatrix& rInputMat2,
     ScInterpreter* pInterpreter, const ScMatrix::CalculateOpFunction& Op)
 {
+    if (lcl_executeBinaryOpOnValues(maMat, rInputMat1.pImpl->maMat, rInputMat2.pImpl->maMat, nMaxCol, nMaxRow, Op))
+        return;
+
     // Check output matrix size, otherwise output iterator logic will be wrong.
     assert(maMat.size().row == nMaxRow && maMat.size().column == nMaxCol
         && "the caller code should have sized the output matrix to the passed dimensions");

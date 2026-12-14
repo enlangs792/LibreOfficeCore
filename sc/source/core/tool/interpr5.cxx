@@ -113,6 +113,14 @@ void lcl_MFastMult(const ScMatrixRef& pA, const ScMatrixRef& pB, const ScMatrixR
 
 }
 
+// The operation ScMul() passes to ScMatrix::ExecuteBinaryOp(). The matrix
+// code compares against it to compute the multiplication directly; the other
+// operations have their own rounding or error handling.
+double (*ScMatrixMultiplication())(const double& lhs, const double& rhs)
+{
+    return &MatrixMul;
+}
+
 double ScInterpreter::ScGetGCD(double fx, double fy)
 {
     // By ODFF definition GCD(0,a) => a. This is also vital for the code in
