@@ -17,6 +17,8 @@
  *   the License at http://www.apache.org/licenses/LICENSE-2.0 .
  */
 
+#include <charconv>
+#include <cmath>
 #include <stdio.h>
 #include <string.h>
 #include <utility>
@@ -653,6 +655,27 @@ void XclExpBiff8Encrypter::EncryptBytes( SvStream& rStrm, std::vector<sal_uInt8>
     mnOldPos = nStrmPos;
 }
 
+// Shortest string that reads back as the very same double. OUString::number()
+// rounds to 15 significant digits, which alters a cached value that is merely
+// passed through.
+static OUString lcl_GetDoubleString( double fValue )
+{
+    if (!std::isfinite(fValue))
+        return OUString::number(fValue);
+
+    char aBuf[64];
+    std::to_chars_result aRes = std::to_chars(aBuf, aBuf + sizeof(aBuf), fValue);
+    SAL_WARN_IF(aRes.ec != std::errc(), "sc", "shortest double representation did not fit");
+    for (char* p = aBuf; p != aRes.ptr; ++p)
+    {
+        if (*p == 'e')
+            *p = 'E'; // as written by Excel
+    }
+    // This file defines rtl_TextEncoding as a macro, so no scoped enumeration
+    // can be used here; the string is plain ASCII.
+    return OUString::createFromAscii(std::string_view(aBuf, aRes.ptr - aBuf));
+}
+
 static const char* lcl_GetErrorString( FormulaError nScErrCode )
 {
     sal_uInt8 nXclErrCode = XclTools::GetXclErrorCode( nScErrCode );
@@ -688,7 +711,7 @@ void XclXmlUtils::GetFormulaTypeAndValue( ScFormulaCell& rCell, const char*& rsT
                              && (aResValue.mfValue == 0.0 || aResValue.mfValue == 1.0)
                          ? "b"
                          : "n";
-            rsValue = OUString::number(aResValue.mfValue);
+            rsValue = lcl_GetDoubleString(aResValue.mfValue);
         break;
         case sc::FormulaResultValue::String:
             rsType = "str";

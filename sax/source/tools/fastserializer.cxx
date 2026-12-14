@@ -25,6 +25,8 @@
 #include <sal/log.hxx>
 #include <comphelper/processfactory.hxx>
 
+#include <charconv>
+#include <cmath>
 #include <cassert>
 #include <optional>
 #include <string.h>
@@ -68,6 +70,23 @@ namespace sax_fastparser {
 
     void FastSaxSerializer::write( double value )
     {
+        if (std::isfinite(value))
+        {
+            // Write the shortest string that reads back as the very same double.
+            // rtl_math_doubleToString() rounds to 15 significant digits, which
+            // alters a value that is merely passed through.
+            char aBuf[64];
+            std::to_chars_result aRes = std::to_chars(aBuf, aBuf + sizeof(aBuf), value);
+            SAL_WARN_IF(aRes.ec != std::errc(), "sax", "shortest double representation did not fit");
+            for (char* p = aBuf; p != aRes.ptr; ++p)
+            {
+                if (*p == 'e')
+                    *p = 'E'; // as written by Excel
+            }
+            write(aBuf, aRes.ptr - aBuf);
+            return;
+        }
+
         rtl_math_doubleToString(
             &mpDoubleStr, &mnDoubleStrCapacity, 0, value, rtl_math_StringFormat_G,
             RTL_STR_MAX_VALUEOFDOUBLE - RTL_CONSTASCII_LENGTH("-x.E-xxx"), '.', nullptr,
