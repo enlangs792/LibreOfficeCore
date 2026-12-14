@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <formula/errorcodes.hxx>
+#include <kvswitches.hxx>
 #include <oox/token/namespaces.hxx>
 #include <oox/token/relationship.hxx>
 #include <unotools/collatorwrapper.hxx>
@@ -1298,7 +1299,8 @@ void XclExpXct::MarkRangeUsed( const ScRange& rRange )
         still registered, which keeps this to "an identical repeat changes
         nothing". One entry per different range a formula refers to, not one
         per reference, keeps the set small. */
-    if( !maStoredRanges.insert( rRange ).second )
+    if( sc::kvSwitchOn( sc::KvSwitch::ExtRangeDedup)
+        && !maStoredRanges.insert( rRange ).second )
         return;
 
     maUsedCells.SetMultiMarkArea( rRange );

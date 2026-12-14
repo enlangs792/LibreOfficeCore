@@ -58,6 +58,10 @@ enum class KvSwitch
         into an Excel string twice on export, as it was before the comment
         record took the string of the textbox record. */
     NoteSingleConvert,
+    /** KV_LO_EXT_RANGE_DEDUP, off: every reference to an external range
+        registers the range as used again on xlsx export, as it did before a
+        registration that is identical to an earlier one was skipped. */
+    ExtRangeDedup,
 
     SwitchCount
 };

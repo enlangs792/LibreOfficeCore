@@ -44,6 +44,7 @@ constexpr KvSwitchDesc aKvSwitchDesc[] = {
     { "KV_LO_FINITE_CACHE",        "finite_cache" },
     { "KV_LO_EXPORT_NO_LAYOUT",    "export_no_layout" },
     { "KV_LO_NOTE_SINGLE_CONVERT", "note_single_convert" },
+    { "KV_LO_EXT_RANGE_DEDUP",     "ext_range_dedup" },
 };
 
 constexpr size_t nKvSwitchCount = SAL_N_ELEMENTS(aKvSwitchDesc);
