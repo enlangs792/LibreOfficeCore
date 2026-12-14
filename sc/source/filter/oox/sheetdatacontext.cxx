@@ -148,7 +148,10 @@ void SheetDataContext::onEndElement()
 
                 // If a number cell has some preloaded value, stick it into the buffer
                 // but do this only for real cell formulas (not array, shared etc.)
-                if (!maCellValue.isEmpty())
+                // An empty string result (t="str" with an empty <v>) is a cached
+                // result as well and has to be buffered, too. Whether it is trusted
+                // is decided in FormulaBuffer::applyCellFormulaValues().
+                if (!maCellValue.isEmpty() || maCellData.mnCellType == XML_str)
                     setCellFormulaValue(maCellData.maCellAddr, maCellValue, maCellData.mnCellType);
             }
             else
