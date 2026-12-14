@@ -2502,17 +2502,26 @@ void ScInterpreter::SumProductReplay()
         Pop();
         mxSumProductStandIn.reset();
     }
-    for ( const FormulaConstTokenRef& xFactor : maSumProductFactors)
-        PushTempTokenWithoutError( xFactor.get());
-    if (xOperand)
-        PushTempTokenWithoutError( xOperand.get());
-    const size_t nOperands = maSumProductFactors.size() + (xOperand ? 1 : 0);
-    maSumProductFactors.clear();
+    std::vector<formula::FormulaConstTokenRef> aFactors;
+    aFactors.swap( maSumProductFactors);
     mnSumProductMulsLeft = 0;
 
+    // One multiplication after the other from the left, the way the formula
+    // does them: (a * b) * c, not a * (b * c). The two differ as soon as a
+    // product on the way overflows, underflows, or is an error on one side
+    // and a plain number on the other.
     mbSumProductReplaying = true;
-    for (size_t i = 1; i < nOperands; ++i)
+    for (size_t i = 0; i < aFactors.size(); ++i)
+    {
+        PushTempTokenWithoutError( aFactors[i].get());
+        if (i > 0)
+            ScMul();
+    }
+    if (xOperand)
+    {
+        PushTempTokenWithoutError( xOperand.get());
         ScMul();
+    }
     mbSumProductReplaying = false;
 }
 
